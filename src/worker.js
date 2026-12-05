@@ -1,4 +1,4 @@
-// Game Update Bot: a Cloudflare Worker.
+// PatchPing: a Cloudflare Worker.
 //   POST /interactions   Discord's interactions (signature checked), src/interactions.js
 //   /api/*               the website's API, src/api.js
 //   anything else        the website's files (public/, Workers static assets)

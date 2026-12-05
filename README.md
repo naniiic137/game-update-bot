@@ -1,4 +1,4 @@
-# Game Update Bot
+# PatchPing
 
 A Discord bot that posts a message when a game gets an update, in **any server** that adds it, in **any channel** you pick. Fortnite, VALORANT, CS2 and Deadlock are built in, 21 more popular games are ready to switch on, and you can add **any Steam game** or **any RSS / Atom feed** yourself. A simple website lets server managers switch games on and off, and anyone can get updates in their **DMs**.
 

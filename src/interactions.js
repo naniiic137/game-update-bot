@@ -256,7 +256,7 @@ async function autocomplete(env, i) {
 }
 
 const HELP = (env) => [
-  '**Game Update Bot** posts a message when a game gets an update: Fortnite, VALORANT, CS2, Deadlock, Minecraft, League of Legends, Roblox, many Steam games, and any Steam game or RSS / Atom feed you add.',
+  '**PatchPing** posts a message when a game gets an update: Fortnite, VALORANT, CS2, Deadlock, Minecraft, League of Legends, Roblox, many Steam games, and any Steam game or RSS / Atom feed you add.',
   '',
   '**For server managers** (Manage Server):',
   '`/updates setup` pick the channel · `/updates games` turn games on or off · `/updates add` add any Steam game or a feed',

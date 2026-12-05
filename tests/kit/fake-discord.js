@@ -12,7 +12,7 @@ export function fakeDiscord() {
   const s = {
     guilds: {
       [G]: { id: G, name: 'Friends & Co', channels: [{ id: CH1, name: 'game-updates', type: 0, position: 1 }, { id: CH2, name: 'general', type: 0, position: 0 }, { id: CH3, name: 'announcements', type: 5, position: 2 }, { id: VOICE, name: 'Voice', type: 2, position: 3 }],
-        roles: [{ id: G, name: '@everyone', position: 0, mentionable: false }, { id: ROLE, name: 'Fortnite fans', position: 2, color: 0x00bfff, mentionable: true }, { id: ROLE_QUIET, name: 'Quiet', position: 1, mentionable: false }, { id: '600000000000000009', name: 'Game Update Bot', position: 3, managed: true }] },
+        roles: [{ id: G, name: '@everyone', position: 0, mentionable: false }, { id: ROLE, name: 'Fortnite fans', position: 2, color: 0x00bfff, mentionable: true }, { id: ROLE_QUIET, name: 'Quiet', position: 1, mentionable: false }, { id: '600000000000000009', name: 'PatchPing', position: 3, managed: true }] },
       [G2]: { id: G2, name: 'Second server', channels: [{ id: CH_G2, name: 'news', type: 0, position: 0 }], roles: [{ id: G2, name: '@everyone', position: 0 }] },
     },
     users: { [OWNER]: { id: OWNER, username: 'owner', global_name: 'Owner' }, [MEMBER]: { id: MEMBER, username: 'member' }, [FRIEND]: { id: FRIEND, username: 'friend' } },

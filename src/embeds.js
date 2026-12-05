@@ -162,6 +162,6 @@ export function testEmbed(src, at = Date.now()) {
   return { ...e, title: clip('\u{1f9ea} TEST · ' + (e.title || src.name), 256), footer: { text: 'Test message: this is how update messages will look here' } };
 }
 export const GENERIC_TEST = (at = Date.now()) => ({
-  title: '\u{1f9ea} TEST · Game Update Bot', description: 'Update messages will be posted here. Pick games with `/updates games`.',
+  title: '\u{1f9ea} TEST · PatchPing', description: 'Update messages will be posted here. Pick games with `/updates games`.',
   color: 0x5865f2, footer: { text: 'Test message' }, timestamp: iso(at),
 });

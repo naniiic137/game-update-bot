@@ -1,4 +1,4 @@
-/* Game Update Bot: one stylesheet for every page. Light and dark (follows the system, or the toggle). */
+/* PatchPing: one stylesheet for every page. Light and dark (follows the system, or the toggle). */
 :root {
   --bg: #f6f7fb; --bg-2: #eef0f7; --card: #ffffff; --line: #e2e5ef; --line-2: #d3d7e4;
   --text: #171a26; --muted: #5d6478; --faint: #8a90a3;
