@@ -18,7 +18,7 @@ run_worker_first = ["/api/*", "/interactions", "/health"]
 [[d1_databases]]
 binding = "DB"
 database_name = "game-update-bot"
-database_id = "180073e0-2fb8-4893-9607-f484dc68b9d5"
+database_id = "b58c27e9-fda7-4909-bc49-31a7feb4cb81"
 migrations_dir = "migrations"
 
 # every 5 minutes: read the games that are due (each one every 15 minutes) and send what is queued
