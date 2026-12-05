@@ -9,3 +9,12 @@
 
 /me
   Cache-Control: no-store
+
+/servers
+  Cache-Control: no-store
+
+/icons/*
+  Cache-Control: public, max-age=604800
+
+/art/*
+  Cache-Control: public, max-age=604800

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PatchPing</title>
-<meta name="description" content="A Discord bot that posts game updates in any server: Fortnite, VALORANT, CS2, Deadlock, Minecraft, Steam games and RSS feeds. Toggle games on a simple website, or get them in your DMs.">
+<meta name="description" content="A Discord bot that posts game updates in any server: Fortnite, VALORANT, CS2, Deadlock, Minecraft, Steam games and RSS feeds. Manage it on a simple dashboard, or get updates in your DMs.">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
 <script src="/js/theme.js"></script>
@@ -13,7 +13,7 @@
 <body>
 <header class="top"><div class="wrap">
   <a class="brand" href="/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#5865f2"/><path d="M16 6.5l6.5 6.5H18v6.5h-4V13H9.5z" fill="#fff"/><rect x="9" y="21.5" width="14" height="3.2" rx="1.6" fill="#fff"/></svg><span class="brand-name">PatchPing</span></a>
-  <nav class="nav"><a href="/games">Games</a><a class="hide-sm" href="#commands">Commands</a><button class="icon-btn" id="theme" type="button" aria-label="Switch theme"></button></nav>
+  <nav class="nav" aria-label="Main"><a href="/games">Games</a><a class="hide-sm" href="#manage">Dashboard</a><a class="hide-sm" href="#commands">Commands</a><div class="account" id="account"></div><button class="icon-btn" id="theme" type="button" aria-label="Switch theme"></button></nav>
 </div></header>
 
 <main>
@@ -24,62 +24,91 @@
       <p class="lead">Fortnite, VALORANT, CS2, Deadlock, Minecraft, League of Legends and many Steam games, plus any Steam game or RSS feed you add. Pick a channel, switch games on, done.</p>
       <div class="cta">
         <a class="btn btn-primary" id="invite" href="#" rel="noopener"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19.6 5.3A16.6 16.6 0 0 0 15.5 4l-.5 1a15.4 15.4 0 0 0-6 0l-.5-1a16.5 16.5 0 0 0-4.1 1.3C1.8 9.2 1.1 13 1.4 16.7A16.7 16.7 0 0 0 6.5 19.3l1-1.6a10.9 10.9 0 0 1-1.7-.8l.4-.3a11.9 11.9 0 0 0 11.6 0l.4.3c-.5.3-1.1.6-1.7.8l1 1.6a16.6 16.6 0 0 0 5.1-2.6c.4-4.3-.7-8-3-11.4zM8.7 14.5c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2zm6.6 0c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2z"/></svg>Add to Discord</a>
-        <a class="btn btn-ghost" id="userinstall" href="#" rel="noopener">Get updates in my DMs</a>
+        <a class="btn btn-ghost" id="hero-manage" href="#manage">Manage my server</a>
       </div>
       <p class="small muted">Asks for View Channels, Send Messages and Embed Links only. Pinging roles that aren't mentionable? Use <a id="invite-pings" href="#" rel="noopener">this invite</a> (adds Mention All Roles).</p>
+      <div class="icon-strip" id="strip" aria-label="Some of the games"></div>
     </div>
-    <div class="preview" aria-label="What an update looks like in Discord">
+    <div class="discord" aria-label="What an update looks like in Discord">
       <div class="msg"><div class="ava"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 6.5l6.5 6.5H18v6.5h-4V13H9.5z" fill="#fff"/><rect x="9" y="21.5" width="14" height="3.2" rx="1.6" fill="#fff"/></svg></div>
         <div style="min-width:0;flex:1"><div class="who">PatchPing<span>APP</span></div>
-          <div class="embed" style="--c:#00bfff"><b>🚀 Fortnite Update Detected!</b>Fortnite 43.20 is out and ready to download!<div class="f"><div><strong>Release</strong>43.20</div><div><strong>Build (CL)</strong>61204417</div></div></div>
+          <div><span class="ping">@Fortnite fans</span></div>
+          <div class="embed" style="--c:#00bfff"><div><b>🚀 Fortnite Update Detected!</b>Fortnite 43.20 is out and ready to download!<div class="f"><div><strong>Release</strong>43.20</div><div><strong>Build (CL)</strong>61204417</div></div></div><img class="thumb" src="/icons/fortnite.png" alt="" width="64" height="64"></div>
         </div></div>
       <div class="msg"><div class="ava"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 6.5l6.5 6.5H18v6.5h-4V13H9.5z" fill="#fff"/><rect x="9" y="21.5" width="14" height="3.2" rx="1.6" fill="#fff"/></svg></div>
         <div style="min-width:0;flex:1"><div class="who">PatchPing<span>APP</span></div>
-          <div class="embed" style="--c:#de9b35"><b>🚀 CS2 Update Detected!</b>A new Counter-Strike 2 update is available!<div class="f"><div><strong>📰 Patch Notes</strong>Counter-Strike 2 Update</div></div></div>
+          <div class="embed" style="--c:#de9b35"><div><b>🚀 CS2 Update Detected!</b>A new Counter-Strike 2 update is available!<div class="f"><div><strong>📰 Patch Notes</strong>Counter-Strike 2 Update</div></div></div><img class="thumb" src="/icons/cs2.png" alt="" width="64" height="64"></div>
         </div></div>
     </div>
   </div></div>
 
-  <section><div class="wrap">
-    <div class="section-head"><h2>Three steps</h2><p class="muted">No account, no sign-in. Everything is set up from Discord, or from a private link the bot gives you.</p></div>
-    <div class="grid-3">
-      <div class="card"><div class="step-n">1</div><h3>Add the bot</h3><p>Invite it to your server with the button above. It works in as many servers as you like.</p></div>
-      <div class="card"><div class="step-n">2</div><h3>Pick a channel</h3><p>Run <code>/updates setup</code> in the channel where updates should go (or pick another).</p></div>
-      <div class="card"><div class="step-n">3</div><h3>Switch games on</h3><p>Use <code>/updates games</code>, or <code>/updates web</code> for a private page with switches for every game.</p></div>
+  <section id="manage"><div class="wrap">
+    <div class="section-head"><span class="kicker">Your dashboard</span><h2>Switches for every game, right in your browser</h2><p>Turn games on, give each one its own channel and ping role, and send a test, all on one page. Only your server's admins can open it.</p></div>
+    <div class="manage-grid">
+      <div class="ways">
+        <div class="card way hidden" id="way-signin">
+          <div class="way-ico"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19.6 5.3A16.6 16.6 0 0 0 15.5 4l-.5 1a15.4 15.4 0 0 0-6 0l-.5-1a16.5 16.5 0 0 0-4.1 1.3C1.8 9.2 1.1 13 1.4 16.7A16.7 16.7 0 0 0 6.5 19.3l1-1.6a10.9 10.9 0 0 1-1.7-.8l.4-.3a11.9 11.9 0 0 0 11.6 0l.4.3c-.5.3-1.1.6-1.7.8l1 1.6a16.6 16.6 0 0 0 5.1-2.6c.4-4.3-.7-8-3-11.4zM8.7 14.5c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2zm6.6 0c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2z"/></svg></div>
+          <div><h3>Sign in with Discord</h3><p>See the servers you manage, pick one, and its dashboard opens. Servers without PatchPing get an "Add PatchPing" button.</p><div id="way-signin-btn"></div></div>
+        </div>
+        <div class="card way">
+          <div class="way-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg></div>
+          <div><h3 id="way-cmd-title">From your server, in 2 steps</h3>
+            <ol><li>Type <code>/updates web</code> in your server (you need Manage Server).</li><li>Press <b>Open the dashboard</b> in the answer only you can see.</li></ol>
+            <p class="small muted" style="margin-top:8px">The link works for 30 minutes, only for that server. Run it again any time.</p></div>
+        </div>
+        <div class="card way">
+          <div class="way-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div>
+          <div><h3>My DM updates</h3>
+            <ol><li>Open your DMs with PatchPing (or <a id="userinstall" href="#" rel="noopener">add it to your apps</a>) and type <code>/updates dm</code>.</li><li>Pick games there, or press <b>Open my page</b> for switches.</li></ol>
+            <p class="small muted" style="margin-top:8px"><code>/updates test where:dm</code> checks that DMs reach you.</p><div id="way-dm-btn"></div></div>
+        </div>
+      </div>
+      <div class="frame" aria-label="Preview of the dashboard (sample data)">
+        <div class="frame-bar"><i></i><i></i><i></i><span class="url">patchping.pages.dev/manage</span><span class="label">Preview</span></div>
+        <div class="frame-body" id="preview">
+          <div class="mock-head"><div class="server-ava" aria-hidden="true">FC</div><div style="min-width:0"><b>Friends &amp; Co</b><span class="small muted">Game updates for this server · 4 games on</span></div></div>
+          <div class="mock-row"><div class="field"><span class="lbl">Update channel</span><select aria-label="Update channel (preview)"><option># game-updates</option><option># general</option><option>📢 announcements</option></select></div><button class="btn btn-ghost" type="button" data-fake="Test sent to #game-updates (preview)">Send a test</button></div>
+          <div class="mock-split">
+            <div class="tiles" id="preview-tiles"></div>
+            <div class="mock-detail" id="preview-detail"></div>
+          </div>
+        </div>
+      </div>
     </div>
   </div></section>
 
-  <section><div class="wrap">
-    <div class="section-head"><h2>Games ready to follow</h2><p class="muted">Each one reads an official, public source. Not listed? Add any Steam game or RSS feed with <code>/updates add</code>. <a href="/games">See where each update comes from</a>.</p></div>
-    <div class="chips" id="chips"><span class="muted small">Loading the games…</span></div>
+  <section id="games"><div class="wrap">
+    <div class="section-head"><span class="kicker">The catalogue</span><h2>Games ready to follow</h2><p>Each one reads an official, public source. Not listed? Add any Steam game or RSS feed with <code>/updates add</code>.</p></div>
+    <div class="gcards" id="cards"><span class="muted small">Loading the games…</span></div>
+    <div class="see-all"><a class="btn btn-ghost" href="/games">See all games and their sources</a><span class="small muted" id="more"></span></div>
   </div></section>
 
   <section><div class="wrap">
-    <div class="section-head"><h2>Made for groups of friends and big servers</h2></div>
+    <div class="section-head"><span class="kicker">Why PatchPing</span><h2>Made for groups of friends and big servers</h2></div>
     <div class="grid-3">
-      <div class="card"><h3>Any server, any channel</h3><p>One channel for everything, or a channel per game. Mention a role when your favourite game updates.</p></div>
-      <div class="card"><h3>Updates in your DMs</h3><p><code>/updates dm</code> sends the games you pick straight to you, even from servers you don't manage.</p></div>
+      <div class="card"><h3>Any server, any channel</h3><p>One channel for everything, or a channel per game. Mention a role when your favourite game updates, and test the ping before it counts.</p></div>
+      <div class="card"><h3>Admins in control</h3><p>In a server only its admins (Manage Server) see and use PatchPing. Everyone else just gets the updates.</p></div>
       <div class="card"><h3>Never twice, never spam</h3><p>Each update is posted once. A new game starts quietly: only what comes next is announced.</p></div>
     </div>
   </div></section>
 
   <section id="commands"><div class="wrap">
-    <div class="section-head"><h2>Commands</h2><p class="muted">Everything is under one command: <code>/updates</code>. Answers are only visible to you.</p></div>
+    <div class="section-head"><span class="kicker">Commands</span><h2>One command: <code>/updates</code></h2><p>Answers are only visible to you. In a server, <code>/updates</code> is for admins (Manage Server or Administrator): members don't see it. A server owner can change that in Server Settings → Integrations → PatchPing; the settings still need Manage Server.</p></div>
     <table class="cmds"><tbody>
-      <tr><td><code>/updates setup</code><span class="who-tag">Manage Server</span></td><td>Pick the channel where updates are posted (this channel by default).</td></tr>
-      <tr><td><code>/updates games</code><span class="who-tag">Manage Server</span></td><td>Turn games on or off with a menu.</td></tr>
-      <tr><td><code>/updates add</code><span class="who-tag">Manage Server</span></td><td>Add any Steam game (search by name) or an RSS / Atom feed.</td></tr>
-      <tr><td><code>/updates channel</code><span class="who-tag">Manage Server</span></td><td>Give one game its own channel.</td></tr>
-      <tr><td><code>/updates ping</code><span class="who-tag">Manage Server</span></td><td>Mention a role when a game updates.</td></tr>
-      <tr><td><code>/updates test</code><span class="who-tag">Manage Server</span></td><td>Send a test message.</td></tr>
-      <tr><td><code>/updates web</code><span class="who-tag">Manage Server</span></td><td>A private 30-minute link to manage the server on this website.</td></tr>
-      <tr><td><code>/updates list</code><span class="who-tag">Everyone</span></td><td>What this server follows, and where it goes.</td></tr>
-      <tr><td><code>/updates dm</code><span class="who-tag">Everyone</span></td><td>Pick games to get in your DMs, with a private page to switch them.</td></tr>
-      <tr><td><code>/updates help</code><span class="who-tag">Everyone</span></td><td>A short guide.</td></tr>
+      <tr><td><code>/updates setup</code><span class="who-tag">Admins</span></td><td>Pick the channel where updates are posted (this channel by default).</td></tr>
+      <tr><td><code>/updates games</code><span class="who-tag">Admins</span></td><td>Turn games on or off with a menu.</td></tr>
+      <tr><td><code>/updates add</code><span class="who-tag">Admins</span></td><td>Add any Steam game (search by name) or an RSS / Atom feed.</td></tr>
+      <tr><td><code>/updates channel</code><span class="who-tag">Admins</span></td><td>Give one game its own channel.</td></tr>
+      <tr><td><code>/updates ping</code><span class="who-tag">Admins</span></td><td>Mention a role when a game updates.</td></tr>
+      <tr><td><code>/updates test</code><span class="who-tag">Admins · <code>where:dm</code> anyone in DMs</span></td><td>Send a test message. <code>ping:True</code> really mentions the game's role; <code>where:dm</code> sends you a test DM.</td></tr>
+      <tr><td><code>/updates web</code><span class="who-tag">Admins</span></td><td>A private 30-minute link to this server's dashboard.</td></tr>
+      <tr><td><code>/updates list</code><span class="who-tag">Admins</span></td><td>What this server follows, where it goes, and recent problems.</td></tr>
+      <tr><td><code>/updates dm</code><span class="who-tag">Anyone in DMs · admins in servers</span></td><td>Pick games to get in your DMs, with a private page to switch them.</td></tr>
+      <tr><td><code>/updates help</code><span class="who-tag">Anyone in DMs · admins in servers</span></td><td>A short guide.</td></tr>
     </tbody></table>
   </div></section>
 </main>
 
-<footer><div class="wrap">PatchPing · Not affiliated with Epic Games, Riot Games, Valve, Mojang or any game publisher. Game names belong to their owners.</div></footer>
+<footer><div class="wrap"><p>PatchPing · Not affiliated with Epic Games, Riot Games, Valve, Mojang, Roblox or any game publisher.</p><p>Game names, logos and artwork belong to their owners and are shown only to identify each game. <a href="/games#credits">Credits</a></p></div></footer>
 </body>
 </html>

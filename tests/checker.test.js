@@ -89,7 +89,7 @@ describe('one read per source, fan-out to everyone following it', () => {
     await w.post(w.payload({ sub: 'ping', options: [opt('game', 'cs2'), opt('role', ROLE, 8)], resolved: { roles: { [ROLE]: { id: ROLE, mentionable: true } } } }));
     await w.cmd('setup', [], { guild: G2, channel: CH_G2 });
     await w.select('g:cat:0', ['cs2'], { guild: G2, channel: CH_G2 });
-    await w.cmd('dm', [opt('game', 'cs2')], { user: MEMBER, perms: '0' });
+    await w.cmd('dm', [opt('game', 'cs2')], { guild: null, user: MEMBER }); // 05/12: members use /updates dm in their DMs
     await w.cmd('dm', [opt('game', 'cs2')], { guild: null, user: FRIEND });
     await w.cron(T0);
     const news = structuredClone((await import('./kit/fake-net.js')).FIX.steam['730_all']);
@@ -107,6 +107,8 @@ describe('one read per source, fan-out to everyone following it', () => {
     assert.deepEqual(g2.allowed_mentions, { parse: [] });
     assert.equal(g2.content, undefined);
     assert.deepEqual(sent.filter((m) => m.dmUser).map((m) => m.dmUser).sort(), [MEMBER, FRIEND].sort());
+    // 05/12: every message carries the game's real icon, from the website's own copy
+    for (const m of sent) assert.equal(m.embeds[0].thumbnail.url, 'https://gub.example/icons/cs2.png');
     assert.ok(s.reads + s.discordCalls <= RUN.budget);
     assert.equal(w.rows('SELECT COUNT(*) AS n FROM updates')[0].n, 1);
   });

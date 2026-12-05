@@ -13,23 +13,29 @@
 <body>
 <header class="top"><div class="wrap">
   <a class="brand" href="/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#5865f2"/><path d="M16 6.5l6.5 6.5H18v6.5h-4V13H9.5z" fill="#fff"/><rect x="9" y="21.5" width="14" height="3.2" rx="1.6" fill="#fff"/></svg><span class="brand-name">PatchPing</span></a>
-  <nav class="nav"><a href="/games" aria-current="page">Games</a><a class="hide-sm" href="/#commands">Commands</a><button class="icon-btn" id="theme" type="button" aria-label="Switch theme"></button></nav>
+  <nav class="nav" aria-label="Main"><a href="/games" aria-current="page">Games</a><a class="hide-sm" href="/#manage">Dashboard</a><a class="hide-sm" href="/#commands">Commands</a><div class="account" id="account"></div><button class="icon-btn" id="theme" type="button" aria-label="Switch theme"></button></nav>
 </div></header>
 <main class="wrap app">
   <div class="section-head">
-    <h1>Game catalogue</h1>
-    <p class="muted">Ready to switch on with <code>/updates games</code> or on your server's page. Each game reads one official, public source, once for every server following it.</p>
+    <span class="kicker">The catalogue</span>
+    <h1 style="font-size:clamp(1.7rem,4vw,2.4rem)">Game catalogue</h1>
+    <p>Ready to switch on with <code>/updates games</code> or on your server's dashboard. Each game reads one official, public source, once for every server following it.</p>
   </div>
-  <div class="toolbar" style="margin-bottom:14px"><input type="search" id="q" placeholder="Search games" aria-label="Search games"></div>
-  <div class="games-grid" id="grid"><div class="muted">Loading…</div></div>
+  <div class="games-bar"><span class="muted small" id="count"></span><div class="toolbar"><input type="search" id="q" placeholder="Search games" aria-label="Search games"><div id="filter"></div></div></div>
+  <div class="gcards" id="grid"><div class="muted">Loading…</div></div>
   <section>
     <div class="card">
       <h2 style="font-size:1.2rem">Your game isn't here?</h2>
-      <p>Add it yourself: <code>/updates add steam:</code> and start typing its name to search Steam (patch notes only, or all official news), or <code>/updates add feed:</code> with any RSS / Atom link (a studio blog, a patch notes feed). You can do the same on your server's page.</p>
+      <p>Add it yourself: <code>/updates add steam:</code> and start typing its name to search Steam (patch notes only, or all official news), or <code>/updates add feed:</code> with any RSS / Atom link (a studio blog, a patch notes feed). You can do the same on your server's dashboard, with Steam's own pictures.</p>
       <p class="small">Not available: games whose updates are only on a web page or behind a key, like Genshin Impact, Minecraft Bedrock or GTA Online. Overwatch 2, Warframe, Destiny 2 and Path of Exile 2 are on Steam but don't post patch notes there: add them with "All official news" to get their Steam announcements.</p>
     </div>
   </section>
+  <section id="credits" style="padding-top:0">
+    <div class="note">
+      <b>Credits.</b> Game names, logos, icons and artwork belong to their owners (Epic Games, Riot Games, Valve, Mojang / Microsoft, Roblox Corporation and each game's studio and publisher). PatchPing shows small copies only to identify each game, and is not affiliated with any of them. Sources: Steam's public store images for the Steam games; the official sites for the others (fortnite.com via the Epic Games Store page, playvalorant.com, leagueoflegends.com, roblox.com, minecraft.net).
+    </div>
+  </section>
 </main>
-<footer><div class="wrap">PatchPing · Not affiliated with any game publisher. Game names belong to their owners.</div></footer>
+<footer><div class="wrap"><p>PatchPing · Not affiliated with Epic Games, Riot Games, Valve, Mojang, Roblox or any game publisher.</p><p>Game names, logos and artwork belong to their owners and are shown only to identify each game.</p></div></footer>
 </body>
 </html>

@@ -6,26 +6,57 @@ export const G = '100000000000000001', G2 = '100000000000000002';
 export const OWNER = '200000000000000002', MEMBER = '200000000000000004', FRIEND = '200000000000000005';
 export const CH1 = '700000000000000002', CH2 = '700000000000000003', CH3 = '700000000000000004', VOICE = '700000000000000009';
 export const CH_G2 = '710000000000000001';
-export const ROLE = '600000000000000001', ROLE_QUIET = '600000000000000002';
+export const ROLE = '600000000000000001', ROLE_QUIET = '600000000000000002', ROLE_MODS = '600000000000000005';
+export const G_NOBOT = '100000000000000009'; // a server the person manages, without PatchPing
 
 export function fakeDiscord() {
   const s = {
     guilds: {
       [G]: { id: G, name: 'Friends & Co', channels: [{ id: CH1, name: 'game-updates', type: 0, position: 1 }, { id: CH2, name: 'general', type: 0, position: 0 }, { id: CH3, name: 'announcements', type: 5, position: 2 }, { id: VOICE, name: 'Voice', type: 2, position: 3 }],
-        roles: [{ id: G, name: '@everyone', position: 0, mentionable: false }, { id: ROLE, name: 'Fortnite fans', position: 2, color: 0x00bfff, mentionable: true }, { id: ROLE_QUIET, name: 'Quiet', position: 1, mentionable: false }, { id: '600000000000000009', name: 'PatchPing', position: 3, managed: true }] },
+        roles: [{ id: G, name: '@everyone', position: 0, mentionable: false, permissions: '1024' }, { id: ROLE, name: 'Fortnite fans', position: 2, color: 0x00bfff, mentionable: true, permissions: '0' }, { id: ROLE_QUIET, name: 'Quiet', position: 1, mentionable: false, permissions: '0' }, { id: ROLE_MODS, name: 'Mods', position: 4, mentionable: false, permissions: '32' }, { id: '600000000000000009', name: 'PatchPing', position: 3, managed: true }] },
       [G2]: { id: G2, name: 'Second server', channels: [{ id: CH_G2, name: 'news', type: 0, position: 0 }], roles: [{ id: G2, name: '@everyone', position: 0 }] },
     },
-    users: { [OWNER]: { id: OWNER, username: 'owner', global_name: 'Owner' }, [MEMBER]: { id: MEMBER, username: 'member' }, [FRIEND]: { id: FRIEND, username: 'friend' } },
+    users: { [OWNER]: { id: OWNER, username: 'owner', global_name: 'Owner', avatar: 'a1b2c3d4e5f60718293a4b5c6d7e8f90' }, [MEMBER]: { id: MEMBER, username: 'member' }, [FRIEND]: { id: FRIEND, username: 'friend' } },
+    // who is in which server (GET /guilds/:id/members/:user), the servers' owners
+    owners: { [G]: OWNER, [G2]: FRIEND },
+    members: { [G]: { [OWNER]: [], [MEMBER]: [], [FRIEND]: [ROLE_MODS] }, [G2]: { [FRIEND]: [], [OWNER]: [] } },
+    // "Sign in with Discord": a code Discord would give → the person; the servers each person sees (GET /users/@me/guilds)
+    oauthCodes: {}, oauth: { tokens: 0, lastBody: null },
+    userGuilds: {
+      [OWNER]: [{ id: G, name: 'Friends & Co', icon: 'aa11bb22cc33dd44ee55ff6677889900', owner: true, permissions: '2147483647' },
+        { id: G2, name: 'Second server', icon: null, owner: false, permissions: '0' },
+        { id: G_NOBOT, name: 'Quiet corner', icon: null, owner: false, permissions: '32' }],
+      [FRIEND]: [{ id: G, name: 'Friends & Co', icon: null, owner: false, permissions: '32' }, { id: G2, name: 'Second server', icon: null, owner: true, permissions: '2147483647' }],
+      [MEMBER]: [{ id: G, name: 'Friends & Co', icon: null, owner: false, permissions: '1024' }],
+    },
     messages: [], edits: [], calls: [],
     gone: new Set(), refuse: new Map(), kicked: new Set(), closedDms: new Set(), limits: [], down: false,
   };
   const channelGuild = (id) => Object.values(s.guilds).find((g) => g.channels.some((c) => c.id === id))?.id || null;
   let n = 900000000000000000n;
   const res = (status, j, headers = {}) => new Response(j === null ? null : JSON.stringify(j), { status, headers: { 'content-type': 'application/json', ...headers } });
-  s.handle = async (method, path, body) => {
+  s.handle = async (method, path, body, headers = new Headers()) => {
     s.calls.push({ method, path, body });
     if (s.down) return res(503, { message: 'Service unavailable' });
     let m;
+    // ---- OAuth2 (the website's "Sign in with Discord"): only with the pretend client secret and a known code
+    if (path === '/oauth2/token' && method === 'POST') {
+      const f = new URLSearchParams(typeof body === 'string' ? body : '');
+      s.oauth.lastBody = Object.fromEntries(f);
+      const uid = s.oauthCodes[f.get('code')];
+      if (f.get('client_secret') !== 'pretend-client-secret' || !uid || f.get('grant_type') !== 'authorization_code') return res(400, { error: 'invalid_grant' });
+      delete s.oauthCodes[f.get('code')];
+      s.oauth.tokens++;
+      return res(200, { access_token: 'at-' + uid, token_type: 'Bearer', expires_in: 604800, scope: 'identify guilds' });
+    }
+    const bearer = /^Bearer at-(\d+)$/.exec(headers.get('authorization') || '');
+    if (path === '/users/@me' && method === 'GET') return bearer && s.users[bearer[1]] ? res(200, s.users[bearer[1]]) : res(401, { message: '401: Unauthorized', code: 0 });
+    if (path === '/users/@me/guilds' && method === 'GET') return bearer ? res(200, s.userGuilds[bearer[1]] || []) : res(401, { message: '401: Unauthorized', code: 0 });
+    if ((m = path.match(/^\/guilds\/(\d+)\/members\/(\d+)$/)) && method === 'GET') {
+      if (s.kicked.has(m[1]) || !s.guilds[m[1]]) return res(403, { message: 'Missing Access', code: 50001 });
+      const roles = s.members[m[1]]?.[m[2]];
+      return roles ? res(200, { user: { id: m[2] }, roles }) : res(404, { message: 'Unknown Member', code: 10007 });
+    }
     if ((m = path.match(/^\/channels\/(\d+)\/messages$/)) && method === 'POST') {
       const ch = m[1];
       const lim = s.limits.findIndex((x) => !x.channel || x.channel === ch);
@@ -46,7 +77,7 @@ export function fakeDiscord() {
     }
     if ((m = path.match(/^\/guilds\/(\d+)$/)) && method === 'GET') {
       if (s.kicked.has(m[1]) || !s.guilds[m[1]]) return res(404, { message: 'Unknown Guild', code: 10004 });
-      return res(200, { id: m[1], name: s.guilds[m[1]].name });
+      return res(200, { id: m[1], name: s.guilds[m[1]].name, icon: m[1] === G ? 'aa11bb22cc33dd44ee55ff6677889900' : null, owner_id: s.owners[m[1]] || null, roles: s.guilds[m[1]].roles });
     }
     if ((m = path.match(/^\/guilds\/(\d+)\/(channels|roles)$/)) && method === 'GET') {
       if (s.kicked.has(m[1]) || !s.guilds[m[1]]) return res(403, { message: 'Missing Access', code: 50001 });

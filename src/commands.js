@@ -1,10 +1,13 @@
 // The slash command, as registered with Discord (scripts/register.mjs). One command, /updates, with subcommands.
-// It works in servers (where the bot was added) and, for /updates dm and /updates help, in DMs too
+// It works in servers (where the bot was added) and in DMs with the bot
 // (integration_types 0 = server install, 1 = user install; contexts 0 = server, 1 = DM with the bot, 2 = other DMs).
-// No default_member_permissions: members may use /updates list, dm and help; the server settings check
-// Manage Server themselves (src/interactions.js).
+// 05/12: admins only in servers. default_member_permissions = Manage Server (32): members without it don't even see
+// /updates in a server (Administrators always do). A server owner can change that in Server Settings > Integrations >
+// PatchPing, but the bot checks Manage Server / Administrator itself on every command, menu, button and autocomplete
+// in a server anyway (src/interactions.js). In DMs with the bot, everyone can use /updates dm, test where:dm and help.
 const TEXT_CHANNELS = [0, 5]; // text, announcement
 const game = (required = false, description = 'The game') => ({ type: 3, name: 'game', description, required, autocomplete: true });
+export const MANAGE_GUILD = String(1 << 5); // "32"
 
 export const COMMAND = {
   name: 'updates',
@@ -12,6 +15,7 @@ export const COMMAND = {
   type: 1,
   integration_types: [0, 1],
   contexts: [0, 1, 2],
+  default_member_permissions: MANAGE_GUILD,
   options: [
     { type: 1, name: 'setup', description: 'Pick the channel where game updates are posted',
       options: [{ type: 7, name: 'channel', description: 'Where to post (default: this channel)', channel_types: TEXT_CHANNELS }] },
@@ -29,7 +33,13 @@ export const COMMAND = {
       options: [game(true), { type: 7, name: 'channel', description: "Its channel (leave empty for the server's channel)", channel_types: TEXT_CHANNELS }] },
     { type: 1, name: 'ping', description: 'Mention a role when a game updates (empty = no ping)',
       options: [game(true), { type: 8, name: 'role', description: 'The role to mention (leave empty for no ping)' }] },
-    { type: 1, name: 'test', description: 'Send a test update message', options: [game(false, 'Which game (optional)')] },
+    { type: 1, name: 'test', description: 'Send a test update: in the channel, with its ping, or to your DMs',
+      options: [
+        game(false, 'Which game (optional)'),
+        { type: 5, name: 'ping', description: "True: really mention the game's ping role in the test" },
+        { type: 3, name: 'where', description: 'Where to send it (default: the update channel)',
+          choices: [{ name: 'The update channel', value: 'channel' }, { name: 'My DMs (a test DM to you)', value: 'dm' }] },
+      ] },
     { type: 1, name: 'list', description: 'What this server follows, and where it is posted' },
     { type: 1, name: 'web', description: 'Get a private link to manage this server on the website',
       options: [{ type: 5, name: 'revoke', description: 'Cancel every older link for this server first' }] },

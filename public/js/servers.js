@@ -1,0 +1,44 @@
+// "Your servers" (after "Sign in with Discord"): the servers the person manages; PatchPing's ones open their dashboard,
+// the others get an "Add PatchPing" button. Without sign-in turned on, it explains the /updates web way.
+import { $, h, api, initHeader, session, signInButton, signOut, openMyPage, avatar, toast, ICONS } from './common.js';
+
+initHeader();
+const root = $('#app');
+const MSG = { failed: "Signing in didn't work. Please try again.", expired: 'That sign-in took too long or came from another tab. Please try again.', cancelled: 'Sign-in was cancelled.' };
+const twoSteps = () => h('div.card', { style: 'text-align:left' }, h('h3', {}, 'From your server, in 2 steps'),
+  h('ol', { class: 'muted', style: 'margin:0;padding-left:1.2em' }, h('li', {}, 'Type /updates web in your server (you need Manage Server).'), h('li', {}, 'Press Open the dashboard in the answer only you can see.')));
+
+async function open(gid, btn) {
+  btn.disabled = true;
+  try { const r = await api('/api/session/open', { method: 'POST', body: { guild: gid } }); location.href = r.url; }
+  catch (e) { toast(e.message, true); btn.disabled = false; }
+}
+
+(async () => {
+  const [s, pub] = await Promise.all([session(), api('/api/public').catch(() => null)]);
+  const why = new URLSearchParams(location.search).get('signin');
+  const notice = why && MSG[why] ? h('div.notice.bad', {}, MSG[why]) : null;
+  if (why) history.replaceState(null, '', location.pathname);
+  if (!s.enabled) {
+    root.replaceChildren(h('div.center-card', {}, h('div.card', {}, h('h1', { style: 'font-size:1.4rem' }, 'Open your dashboard from Discord'),
+      h('p.muted', {}, "Signing in with Discord isn't turned on for this bot yet. Your server's dashboard is one command away:")), twoSteps(),
+      h('div.btn-row', {}, h('a.btn.btn-ghost', { href: '/' }, 'Home page'))));
+  } else if (!s.user) {
+    root.replaceChildren(h('div.center-card', {}, notice, h('div.card', {}, h('h1', { style: 'font-size:1.4rem' }, 'Sign in to manage your servers'),
+      h('p.muted', {}, 'PatchPing asks Discord who you are and which servers you are in (nothing else), then lists the servers you manage.'),
+      h('div.btn-row', {}, signInButton('btn.btn-primary'))), h('p.small.muted', { style: 'margin-top:16px' }, 'Or, without signing in:'), twoSteps()));
+  } else {
+    const head = h('div.app-head', {}, avatar(s.user.avatar, s.user.name), h('div', {}, h('h1', {}, 'Your servers'), h('div.sub', {}, `Signed in as ${s.user.name}. Servers where you have Manage Server or Administrator.`)),
+      h('div.btn-row', {}, h('button.btn.btn-ghost.btn-small', { type: 'button', on: { click: openMyPage } }, ICONS.dm(), 'My DM updates'), h('button.btn.btn-ghost.btn-small', { type: 'button', on: { click: signOut } }, ICONS.out(), 'Sign out')));
+    const invite = (gid) => (pub?.invite ? `${pub.invite}&guild_id=${gid}&disable_guild_select=true` : '/');
+    const tiles = s.servers.map((g) => {
+      const actions = g.bot
+        ? [h('button.btn.btn-primary.btn-small', { type: 'button', on: { click: (e) => open(g.id, e.currentTarget) } }, 'Open dashboard')]
+        : [h('a.btn.btn-ghost.btn-small', { href: invite(g.id), rel: 'noopener' }, 'Add PatchPing'), h('button.btn.btn-ghost.btn-small', { type: 'button', title: 'Already added it? Open its dashboard', on: { click: (e) => open(g.id, e.currentTarget) } }, 'Open')];
+      return h('div.server', { 'data-server': g.id }, avatar(g.icon, g.name, 's-icon'), h('div', { style: 'min-width:0' }, h('b', {}, g.name), h('span.tag' + (g.bot ? '.ok' : '.off'), {}, g.bot ? 'PatchPing is here' : 'Not added yet')), h('div.btn-row', {}, ...actions));
+    });
+    root.replaceChildren(head, notice || '', tiles.length ? h('div.servers', {}, ...tiles)
+      : h('div.note', {}, "You don't manage any server yet (Manage Server or Administrator is needed). You can still get updates in your DMs: press My DM updates."));
+  }
+  document.body.dataset.ready = '1';
+})();

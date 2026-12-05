@@ -1,8 +1,7 @@
 // The website's API (/api/public, /api/manage/*, /api/me/*).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { world, ownerServer, G, MEMBER, CH1, CH2, CH3, VOICE, ROLE, APP } from './kit/world.js';
-
+import { world, ownerServer, G, MEMBER, CH1, CH2, CH3, VOICE, ROLE, ROLE_MODS, APP } from './kit/world.js';
 async function ready() {
   const w = await world();
   await ownerServer(w);
@@ -20,6 +19,25 @@ describe('/api/public', () => {
     assert.match(r.json.userInstall, /integration_type=1&scope=applications\.commands$/);
     assert.equal(r.json.catalog.length, 25);
     assert.deepEqual(r.json.catalog.filter((g) => g.builtin).map((g) => g.id), ['fortnite', 'valorant', 'cs2', 'deadlock']);
+    for (const g of r.json.catalog) { assert.equal(g.icon, `/icons/${g.id}.png`); assert.equal(g.art, `/art/${g.id}.webp`); assert.ok(g.source.length > 3); }
+    assert.equal(r.json.signIn, false, 'sign-in is off without DISCORD_CLIENT_SECRET');
+  });
+});
+
+describe('/api/img (pictures from Steam and Discord, served by the site itself)', () => {
+  test('a Steam store image, a server icon, an avatar; anything else is refused without a request', async () => {
+    const w = await world();
+    for (const [path, host] of [['/api/img/steam/620', 'shared.steamstatic.com/store_item_assets/steam/apps/620/header.jpg'], [`/api/img/guild/${G}/aa11bb22cc33dd44ee55ff6677889900`, `cdn.discordapp.com/icons/${G}/`], [`/api/img/user/${MEMBER}/a_aa11bb22cc33dd44ee55ff6677889900`, `cdn.discordapp.com/avatars/${MEMBER}/`]]) {
+      const r = await w.api(path);
+      assert.equal(r.status, 200, path);
+      assert.match(r.headers.get('content-type'), /^image\//);
+      assert.match(r.headers.get('cache-control'), /max-age=\d+/);
+      assert.ok(w.net.calls.some((u) => u.includes(host)), host);
+    }
+    w.net.calls.length = 0;
+    for (const bad of ['/api/img/steam/abc', '/api/img/guild/1/zz', '/api/img/user/123/../../x', '/api/img/other/1', `/api/img/guild/${G}/AA11BB22CC33DD44EE55FF6677889900`]) assert.equal((await w.api(bad)).status, 404, bad);
+    assert.equal(w.net.calls.length, 0, 'no outside request for a bad path');
+    assert.equal((await w.api('/api/img/steam/0')).status, 404, 'Steam has no picture: 404');
   });
 });
 
@@ -32,8 +50,12 @@ describe('/api/manage', () => {
     assert.equal(r.json.channel, CH1);
     assert.deepEqual(r.json.channels.map((c) => c.id), [CH2, CH1, CH3]);
     assert.ok(!r.json.channels.some((c) => c.id === VOICE));
-    assert.deepEqual(r.json.roles.map((x) => x.id), [ROLE, '600000000000000002']);
+    assert.deepEqual(r.json.roles.map((x) => x.id), [ROLE_MODS, ROLE, '600000000000000002']);
     assert.equal(r.json.games.filter((g) => g.enabled).length, 4);
+    assert.equal(r.json.guild.icon, `/api/img/guild/${G}/aa11bb22cc33dd44ee55ff6677889900`);
+    const fn = r.json.games.find((g) => g.id === 'fortnite');
+    assert.deepEqual([fn.icon, fn.art, fn.source], ['/icons/fortnite.png', '/art/fortnite.webp', "Epic's live version + client builds"]);
+    assert.ok('last' in fn);
     assert.ok(Array.isArray(r.json.updates) && Array.isArray(r.json.failures));
     assert.equal(r.headers?.get?.('cache-control') ?? 'no-store', 'no-store');
   });
@@ -85,6 +107,37 @@ describe('/api/manage', () => {
     assert.match(w.discord.messages[0].embeds[0].title, /TEST/);
     assert.equal((await post(w, t, '/test', {})).status, 429);
   });
+  test('test ping: mentions the game role for real; without a role it says so', async () => {
+    const { w, t } = await ready();
+    await post(w, t, '/game', { id: 'fortnite', role: ROLE });
+    w.discord.messages.length = 0;
+    let r = await post(w, t, '/test', { id: 'fortnite', ping: true });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.pinged, ROLE);
+    assert.equal(w.discord.messages[0].content, `<@&${ROLE}> (test ping)`);
+    assert.deepEqual(w.discord.messages[0].allowed_mentions, { roles: [ROLE] });
+    assert.equal(w.discord.messages[0].embeds[0].thumbnail.url, 'https://gub.example/icons/fortnite.png');
+    w.db.db.prepare('DELETE FROM cooldowns').run();
+    r = await post(w, t, '/test', { id: 'valorant', ping: true });
+    assert.equal(r.json.pinged, null);
+    assert.match(r.json.note, /No ping role is set for VALORANT/);
+    assert.equal(w.discord.messages.at(-1).content, undefined);
+    w.db.db.prepare('DELETE FROM cooldowns').run();
+    assert.equal((await post(w, t, '/test', { ping: true })).status, 400);
+  });
+  test('the last update of each game is on the dashboard', async () => {
+    const { w, t } = await ready();
+    w.db.db.prepare("INSERT INTO updates (source_id, ukey, title, url, embed, created_at) VALUES ('cs2', 'n:1', 'Old', NULL, '{}', 1), ('cs2', 'n:2', 'Newest CS2 update', 'https://x.example/2', '{}', 5)").run();
+    const r = await w.api('/api/manage', { token: t });
+    assert.deepEqual(r.json.games.find((g) => g.id === 'cs2').last, { title: 'Newest CS2 update', url: 'https://x.example/2', at: 5 });
+    assert.equal(r.json.games.find((g) => g.id === 'rust').last, null);
+  });
+  test('search results carry the game art (the catalogue copy, or Steam\'s image through /api/img)', async () => {
+    const { w, t } = await ready();
+    const r = await w.api('/api/manage/search?q=valheim', { token: t });
+    assert.equal(r.json.results.find((x) => x.appid === 892970).art, '/art/valheim.webp');
+    for (const x of r.json.results.filter((x) => !x.catalog)) assert.equal(x.art, `/api/img/steam/${x.appid}`);
+  });
   test('search: Steam results, marked when in the catalogue or already on', async () => {
     const { w, t } = await ready();
     const r = await w.api('/api/manage/search?q=valheim', { token: t });
@@ -126,6 +179,29 @@ describe('/api/me', () => {
     assert.equal((await w.api('/api/me', { token: t })).json.blocked, true);
     await w.api('/api/me/unblock', { token: t, method: 'POST', body: {} });
     assert.equal(w.rows('SELECT blocked_at FROM dm_users')[0].blocked_at, null);
+  });
+  test('Test my DMs: a labelled test DM; closed DMs say why; 30 s between', async () => {
+    const w = await world();
+    const t = await w.link('u', MEMBER);
+    let r = await w.api('/api/me/test', { token: t, method: 'POST', body: { id: 'deadlock' } });
+    assert.equal(r.status, 200);
+    const m = w.discord.messages.at(-1);
+    assert.equal(m.dmUser, MEMBER);
+    assert.match(m.content, /test DM from PatchPing/);
+    assert.match(m.embeds[0].title, /TEST .*Deadlock/);
+    assert.equal((await w.api('/api/me/test', { token: t, method: 'POST', body: {} })).status, 429);
+    w.db.db.prepare('DELETE FROM cooldowns').run();
+    w.discord.closedDms.add(MEMBER);
+    r = await w.api('/api/me/test', { token: t, method: 'POST', body: {} });
+    assert.equal(r.status, 502);
+    assert.equal(r.json.closed, true);
+    assert.match(r.json.error, /DMs are closed/);
+  });
+  test('the personal page has the games with their pictures, and an avatar', async () => {
+    const w = await world();
+    const r = await w.api('/api/me', { token: await w.link('u', '200000000000000002') });
+    assert.match(r.json.user.avatar, /^\/api\/img\/user\/\d+\/[0-9a-f]{32}$/);
+    assert.equal(r.json.games.find((g) => g.id === 'cs2').icon, '/icons/cs2.png');
   });
   test('a person link with an old generation is refused', async () => {
     const w = await world();

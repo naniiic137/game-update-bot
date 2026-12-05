@@ -1,26 +1,29 @@
-// The website's API. Public: /api/public (invite links + catalogue). Everything else needs a magic link
-// (src/links.js), sent as "Authorization: Bearer <token>": a server link (/updates web) for /api/manage/*,
-// a personal link (/updates dm) for /api/me/*. A link only ever opens its own server or person.
+// The website's API. Public: /api/public (invite links + catalogue) and /api/img/* (pictures the page may not load
+// from elsewhere). The rest needs a link (src/links.js), sent as "Authorization: Bearer <token>": a server link
+// (/updates web, or "Your servers" after signing in) for /api/manage/*, a personal link (/updates dm, or "My DM
+// updates" after signing in) for /api/me/*. A link only ever opens its own server or person. /api/session* is the
+// optional "Sign in with Discord" (src/auth.js).
 import { readLink } from './links.js';
 import { makeDiscord, explain } from './discord.js';
 import { makeNet, steamSearch } from './sources.js';
-import { testEmbed, GENERIC_TEST } from './embeds.js';
-import { BY_ID, BY_APPID } from './catalog.js';
-import { inviteUrl, userInstallUrl } from './site.js';
+import { BY_ID, BY_APPID, steamArtUrl } from './catalog.js';
+import { inviteUrl, userInstallUrl, siteOf } from './site.js';
 import {
-  getGuild, setGuildChannel, serverGames, setSub, customCount, addGame, removeSub, getSource, getDmUser, ensureDmUser,
-  userGames, setDm, failuresOf, recentUpdates, cooldown, catalogView, LIMITS,
+  getGuild, setGuildChannel, serverGames, setSub, customCount, addGame, removeSub, getDmUser, ensureDmUser,
+  userGames, setDm, failuresOf, recentUpdates, cooldown, catalogView, lastByGame, LIMITS,
 } from './store.js';
 import { json, ID } from './util.js';
-import { TEST_GAP } from './interactions.js';
+import { TEST_GAP, postTest, sendTestDm, sourceFor } from './interactions.js';
+import { authOn, handleSession } from './auth.js';
 
 const META_TTL = 60000, meta = new Map(); // a server's channels and roles, kept a minute per Worker instance
 
 export async function handleApi(request, env, ctx, url) {
   const p = url.pathname, method = request.method;
   if (p === '/api/public' && method === 'GET') {
-    return json({ appId: env.APP_ID || null, invite: env.APP_ID ? inviteUrl(env.APP_ID) : null, invitePings: env.APP_ID ? inviteUrl(env.APP_ID, true) : null, userInstall: env.APP_ID ? userInstallUrl(env.APP_ID) : null, catalog: catalogView() }, 200, { 'cache-control': 'public, max-age=300' });
+    return json({ appId: env.APP_ID || null, invite: env.APP_ID ? inviteUrl(env.APP_ID) : null, invitePings: env.APP_ID ? inviteUrl(env.APP_ID, true) : null, userInstall: env.APP_ID ? userInstallUrl(env.APP_ID) : null, signIn: authOn(env), catalog: catalogView() }, 200, { 'cache-control': 'public, max-age=300' });
   }
+  if (p.startsWith('/api/img/') && method === 'GET') return image(p);
   let body = {};
   if (method === 'POST') {
     if (!/^application\/json\b/i.test(request.headers.get('content-type') || '')) return json({ error: 'Send JSON.' }, 415);
@@ -30,6 +33,7 @@ export async function handleApi(request, env, ctx, url) {
     if (typeof body !== 'object' || Array.isArray(body)) return json({ error: 'Bad JSON.' }, 400);
   } else if (method !== 'GET') return json({ error: 'Method not allowed.' }, 405);
 
+  if (p === '/api/session' || p.startsWith('/api/session/')) return handleSession(request, env, url, p, method, body);
   if (p.startsWith('/api/manage')) {
     const a = await auth(request, env, 'g');
     if (a.error) return a.error;
@@ -38,17 +42,38 @@ export async function handleApi(request, env, ctx, url) {
   if (p.startsWith('/api/me')) {
     const a = await auth(request, env, 'u');
     if (a.error) return a.error;
-    return me(env, a, p.slice('/api/me'.length) || '/', method, body);
+    return me(env, a, p.slice('/api/me'.length) || '/', method, body, url);
   }
   return json({ error: 'Not found.' }, 404);
+}
+
+// ---- pictures from Steam's and Discord's image servers, served from this site (its pages only load their own files)
+const IMG_TYPES = /^image\/(png|jpeg|webp|gif)$/;
+export function imageSource(p) {
+  let m;
+  if ((m = /^\/api\/img\/steam\/(\d{1,10})$/.exec(p))) return steamArtUrl(m[1]);
+  if ((m = /^\/api\/img\/guild\/(\d{15,25})\/((?:a_)?[0-9a-f]{32})$/.exec(p))) return `https://cdn.discordapp.com/icons/${m[1]}/${m[2]}.png?size=128`;
+  if ((m = /^\/api\/img\/user\/(\d{15,25})\/((?:a_)?[0-9a-f]{32})$/.exec(p))) return `https://cdn.discordapp.com/avatars/${m[1]}/${m[2]}.png?size=128`;
+  return null;
+}
+async function image(p) {
+  const src = imageSource(p);
+  if (!src) return json({ error: 'Not found.' }, 404);
+  let r;
+  try { r = await globalThis.fetch(src, { cf: { cacheTtl: 86400, cacheEverything: true }, signal: AbortSignal.timeout(6000) }); } catch { return json({ error: 'Not available.' }, 404); }
+  const type = String(r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (!r.ok || !IMG_TYPES.test(type)) return json({ error: 'Not available.' }, 404);
+  const buf = await r.arrayBuffer();
+  if (buf.byteLength > 2_000_000) return json({ error: 'Too big.' }, 404);
+  return new Response(buf, { status: 200, headers: { 'content-type': type, 'cache-control': 'public, max-age=604800', 'x-content-type-options': 'nosniff' } });
 }
 
 async function auth(request, env, kind) {
   if (!env.LINK_SECRET) return { error: json({ error: 'The website links are not set up (LINK_SECRET is missing).' }, 503) };
   const h = request.headers.get('authorization') || '';
   const r = await readLink(env.LINK_SECRET, h.startsWith('Bearer ') ? h.slice(7).trim() : '');
-  const again = kind === 'g' ? 'Run /updates web in your server for a new link.' : 'Run /updates dm for a new link.';
-  if (!r.ok) return { error: json({ error: r.why === 'expired' ? `This link has expired. ${again}` : `This link isn't valid. ${again}`, code: r.why }, 401) };
+  const again = kind === 'g' ? 'Open it again from "Your servers", or run /updates web in your server.' : 'Open it again from the home page, or run /updates dm.';
+  if (!r.ok) return { error: json({ error: r.why === 'expired' ? `This page's link has expired. ${again}` : `This link isn't valid. ${again}`, code: r.why }, 401) };
   if (r.kind !== kind) return { error: json({ error: `This link is for another page. ${again}`, code: 'kind' }, 403) };
   if (kind === 'g') {
     const g = await getGuild(env, r.id);
@@ -71,7 +96,8 @@ async function guildMeta(env, gid, fresh = false) {
     .sort((a, b) => (a.position - b.position) || (a.id < b.id ? -1 : 1)).map((c) => ({ id: c.id, name: String(c.name || ''), type: c.type }));
   const roles = (Array.isArray(ro.data) ? ro.data : []).filter((r) => r.id !== gid && !r.managed)
     .sort((a, b) => b.position - a.position).map((r) => ({ id: r.id, name: String(r.name || ''), color: r.color || 0, mentionable: !!r.mentionable }));
-  const out = { at: Date.now(), name: String(g.data?.name || 'Server'), channels, roles };
+  const icon = /^(a_)?[0-9a-f]{32}$/.test(g.data?.icon || '') ? `/api/img/guild/${gid}/${g.data.icon}` : null;
+  const out = { at: Date.now(), name: String(g.data?.name || 'Server'), icon, channels, roles };
   meta.set(gid, out);
   return out;
 }
@@ -86,9 +112,11 @@ async function manage(env, a, p, method, body, url) {
       return json({ error: 'The bot is no longer in this server. Add it again to manage it.', code: 'gone' }, 410);
     }
     if (m.error) return json({ error: `Discord couldn't be reached (${m.error}). Try again in a moment.` }, 502);
+    const games = await serverGames(env, gid);
+    const last = await lastByGame(env, games.filter((g) => g.enabled || g.lastChange).map((g) => g.id));
     return json({
-      guild: { id: gid, name: m.name }, channel: a.guild.channel_id || null, channels: m.channels, roles: m.roles,
-      games: await serverGames(env, gid), updates: await recentUpdates(env, { guild: gid }, 12), failures: await failuresOf(env, { guild: gid }),
+      guild: { id: gid, name: m.name, icon: m.icon }, channel: a.guild.channel_id || null, channels: m.channels, roles: m.roles,
+      games: games.map((g) => ({ ...g, last: last[g.id] || null })), updates: await recentUpdates(env, { guild: gid }, 12), failures: await failuresOf(env, { guild: gid }),
       expires: a.link.exp, limits: { custom: LIMITS.customPerServer },
     });
   }
@@ -96,7 +124,7 @@ async function manage(env, a, p, method, body, url) {
     const q = String(url.searchParams.get('q') || '').slice(0, 60);
     const games = await serverGames(env, gid), have = new Set(games.filter((g) => g.enabled).map((g) => g.id));
     const hits = await steamSearch(q, makeNet({ timeout: 4000 }));
-    return json({ results: hits.map((h) => { const cat = BY_APPID.get(h.appid); return { ...h, catalog: cat ? cat.id : null, on: cat ? have.has(cat.id) : have.has(`steam:${h.appid}`) || have.has(`steam:${h.appid}:all`) }; }) });
+    return json({ results: hits.map((h) => { const cat = BY_APPID.get(h.appid); return { ...h, art: cat ? `/art/${cat.id}.webp` : `/api/img/steam/${h.appid}`, catalog: cat ? cat.id : null, on: cat ? have.has(cat.id) : have.has(`steam:${h.appid}`) || have.has(`steam:${h.appid}:all`) }; }) });
   }
   if (method !== 'POST') return json({ error: 'Not found.' }, 404);
 
@@ -136,29 +164,33 @@ async function manage(env, a, p, method, body, url) {
     await removeSub(env, gid, body.id);
     return json({ ok: true });
   }
-  if (p === '/test') {
-    let src = null, target = a.guild.channel_id;
+  if (p === '/test') { // { id?, ping? }: ping = really mention that game's role
+    let src = null, gm = null, target = a.guild.channel_id;
     if (body.id) {
-      const gm = (await serverGames(env, gid)).find((g) => g.id === body.id);
+      gm = (await serverGames(env, gid)).find((g) => g.id === body.id);
       if (!gm) return json({ error: 'Unknown game.' }, 404);
-      src = (await getSource(env, gm.id)) || (BY_ID.has(gm.id) ? { ...BY_ID.get(gm.id), config: JSON.stringify(BY_ID.get(gm.id).cfg) } : null);
+      src = await sourceFor(env, gm.id);
       target = gm.channel || target;
     }
+    if (body.ping && !gm) return json({ error: 'Pick a game to test its ping.' }, 400);
     if (!target) return json({ error: 'Pick an update channel first.' }, 400);
     if (!(await cooldown(env, 'test:' + gid, TEST_GAP))) return json({ error: 'One test every 30 seconds, please.' }, 429);
-    const r = await makeDiscord(env)('POST', `/channels/${target}/messages`, { embeds: [src ? testEmbed(src) : GENERIC_TEST()], allowed_mentions: { parse: [] } });
-    return r.ok ? json({ ok: true, channel: target }) : json({ error: `The test couldn't be posted: ${explain(r)}.` }, 502);
+    const r = await postTest(env, makeDiscord(env), { gid, target, src, role: body.ping ? gm.role : null, testPing: !!body.ping, site: siteOf(env, url.origin) });
+    if (!r.ok) return json({ error: `The test couldn't be posted: ${r.error}.` }, 502);
+    return json({ ok: true, channel: target, pinged: r.pinged || null, note: body.ping ? r.pingNote(gm.name).replace(/<@&\d+>/g, 'the role').replace(/\*\*/g, '').replace(/`/g, '') : null });
   }
   return json({ error: 'Not found.' }, 404);
 }
 
-async function me(env, a, p, method, body) {
+async function me(env, a, p, method, body, url) {
   const uid = a.link.id;
   if (p === '/' && method === 'GET') {
-    let name = null;
+    let name = null, avatar = null;
     const r = await makeDiscord(env)('GET', `/users/${uid}`);
-    if (r.ok) name = r.data?.global_name || r.data?.username || null;
-    return json({ user: { id: uid, name }, blocked: !!a.user?.blocked_at, games: await userGames(env, uid), updates: await recentUpdates(env, { user: uid }, 12), failures: await failuresOf(env, { user: uid }, 5), expires: a.link.exp });
+    if (r.ok) { name = r.data?.global_name || r.data?.username || null; if (/^(a_)?[0-9a-f]{32}$/.test(r.data?.avatar || '')) avatar = `/api/img/user/${uid}/${r.data.avatar}`; }
+    const games = await userGames(env, uid);
+    const last = await lastByGame(env, games.filter((g) => g.enabled).map((g) => g.id));
+    return json({ user: { id: uid, name, avatar }, blocked: !!a.user?.blocked_at, games: games.map((g) => ({ ...g, last: last[g.id] || null })), updates: await recentUpdates(env, { user: uid }, 12), failures: await failuresOf(env, { user: uid }, 5), expires: a.link.exp });
   }
   if (method !== 'POST') return json({ error: 'Not found.' }, 404);
   if (p === '/game') {
@@ -169,6 +201,12 @@ async function me(env, a, p, method, body) {
     return json({ ok: true, game: { id: gm.id, enabled: !!body.enabled } });
   }
   if (p === '/unblock') { await ensureDmUser(env, uid); return json({ ok: true }); }
+  if (p === '/test') { // "Test my DMs": a test DM to this person, now
+    if (!(await cooldown(env, 'dmtest:' + uid, TEST_GAP))) return json({ error: 'One test DM every 30 seconds, please.' }, 429);
+    const gm = body.id ? (await userGames(env, uid)).find((g) => g.id === body.id) : null;
+    const r = await sendTestDm(env, makeDiscord(env), uid, gm ? await sourceFor(env, gm.id) : null, siteOf(env, url.origin));
+    return r.ok ? json({ ok: true }) : json({ error: r.error, closed: !!r.closed }, 502);
+  }
   return json({ error: 'Not found.' }, 404);
 }
 

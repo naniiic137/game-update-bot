@@ -1,6 +1,6 @@
 // The Discord messages. Fortnite, VALORANT, CS2 and Deadlock look exactly like check_update.py's embeds.
 import { clip, safe, httpUrl, parse } from './util.js';
-import { BY_ID } from './catalog.js';
+import { BY_ID, ICON, steamArtUrl } from './catalog.js';
 
 const iso = (at) => new Date(at).toISOString();
 const linkText = (s) => clip(String(s || '').replace(/[[\]]/g, (c) => (c === '[' ? '(' : ')')).replace(/@(everyone|here)/g, '@​$1'), 200);
@@ -118,8 +118,23 @@ function lolEmbed(src, info, at) {
   };
 }
 
-// src: a source row or catalogue entry ({ id, name, kind, cfg, color?, style? })
-export function buildEmbed(src, info, at = Date.now()) {
+// The game's picture in its messages (05/12): a catalogue game shows its icon from the website
+// (<site>/icons/<id>.png, a copy of the official icon); a Steam game added later shows Steam's own store image.
+// Feeds have none. Without a site address (SITE_URL), catalogue games have no picture.
+export function pictureOf(src, site = '') {
+  const base = String(site || '').replace(/\/+$/, '');
+  if (BY_ID.has(src.id)) return /^https?:\/\//.test(base) ? base + ICON(src.id) : null;
+  const cfg = typeof src.cfg === 'object' && src.cfg ? src.cfg : parse(src.config, {});
+  return src.kind === 'steam' && Number.isInteger(cfg.appid) ? steamArtUrl(cfg.appid) : null;
+}
+
+// src: a source row or catalogue entry ({ id, name, kind, cfg, color?, style? }); site: the website's address
+export function buildEmbed(src, info, at = Date.now(), site = '') {
+  const e = baseEmbed(src, info, at);
+  const pic = pictureOf(src, site);
+  return pic ? { ...e, thumbnail: { url: pic } } : e;
+}
+function baseEmbed(src, info, at) {
   const def = BY_ID.get(src.id) || {};
   const s = { ...def, ...src, cfg: typeof src.cfg === 'object' && src.cfg ? src.cfg : parse(src.config, def.cfg || {}) };
   const style = def.style || s.kind;
@@ -155,13 +170,19 @@ const SAMPLES = {
   roblox: { version: 'version-0000000000000000', release: '0.000.0', kind: 'update' },
   lol: { version: '16.1.1', patch: '16.1', kind: 'update' },
 };
-export function testEmbed(src, at = Date.now()) {
+export function testEmbed(src, at = Date.now(), site = '', where = 'here') {
   const state = parse(src.state, null);
   const info = state && state.version != null ? { ...SAMPLES[src.kind], ...state, kind: 'update' } : SAMPLES[src.kind] || { kind: 'update' };
-  const e = buildEmbed(src, info, at);
-  return { ...e, title: clip('\u{1f9ea} TEST · ' + (e.title || src.name), 256), footer: { text: 'Test message: this is how update messages will look here' } };
+  const e = buildEmbed(src, info, at, site);
+  return { ...e, title: clip('\u{1f9ea} TEST · ' + (e.title || src.name), 256), footer: { text: `Test message: this is how update messages will look ${where}` } };
 }
 export const GENERIC_TEST = (at = Date.now()) => ({
   title: '\u{1f9ea} TEST · PatchPing', description: 'Update messages will be posted here. Pick games with `/updates games`.',
+  color: 0x5865f2, footer: { text: 'Test message' }, timestamp: iso(at),
+});
+// a test DM (/updates test where:dm, the personal page's "Test my DMs")
+export const DM_TEST_TEXT = '\u{1f9ea} **This is a test DM from PatchPing.** Nothing updated: this only checks that PatchPing can reach your DMs. Real updates for the games you follow in DMs look like the message below.';
+export const GENERIC_DM_TEST = (at = Date.now()) => ({
+  title: '\u{1f9ea} TEST · PatchPing DMs work', description: 'Your DMs are open to PatchPing: game updates you follow with `/updates dm` will arrive here.',
   color: 0x5865f2, footer: { text: 'Test message' }, timestamp: iso(at),
 });

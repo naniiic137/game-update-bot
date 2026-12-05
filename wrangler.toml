@@ -4,6 +4,7 @@
 #   DISCORD_PUBLIC_KEY   the application's public key (Developer Portal > General Information)
 #   APP_ID               the application id (Developer Portal > General Information)
 #   LINK_SECRET          a long random string (at least 32 characters) that signs the website links
+#   DISCORD_CLIENT_SECRET  optional: turns on "Sign in with Discord" on the website (Developer Portal > OAuth2)
 name = "patchping"
 main = "src/worker.js"
 compatibility_date = "2025-09-01"
@@ -13,7 +14,7 @@ compatibility_date = "2025-09-01"
 directory = "./public"
 binding = "ASSETS"
 html_handling = "auto-trailing-slash"
-run_worker_first = ["/api/*", "/interactions", "/health"]
+run_worker_first = ["/api/*", "/auth/*", "/interactions", "/health"]
 
 [[d1_databases]]
 binding = "DB"

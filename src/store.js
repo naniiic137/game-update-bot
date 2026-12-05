@@ -1,5 +1,5 @@
 // The database (D1): servers, games, subscriptions, DMs, the failure log. Shared by the commands and the website.
-import { CATALOG, BY_ID, BY_APPID, STEAM_PATCH_TITLE } from './catalog.js';
+import { CATALOG, BY_ID, BY_APPID, STEAM_PATCH_TITLE, ICON, ART, sourceLine } from './catalog.js';
 import { KINDS, steamApp, steamSearch, parseFeed, SourceError } from './sources.js';
 import { parse, clip, safeUrl, sha256hex, MINUTE } from './util.js';
 
@@ -28,8 +28,14 @@ export async function ensureCatalogSource(env, id, now = Date.now()) {
 const ensureCatalogStmt = (env, g, now) => env.DB.prepare('INSERT OR IGNORE INTO sources (id, kind, name, config, created_at) VALUES (?1, ?2, ?3, ?4, ?5)').bind(g.id, g.kind, g.name, JSON.stringify(g.cfg || {}), now);
 export const isCatalog = (id) => BY_ID.has(id);
 
-const view = (g, extra = {}) => ({ id: g.id, name: g.name, short: g.short || null, kind: g.kind, about: g.about || '', color: g.color ?? null, builtin: !!g.builtin, ...extra });
+const view = (g, extra = {}) => ({ id: g.id, name: g.name, short: g.short || null, kind: g.kind, about: g.about || '', source: sourceLine(g.kind, g.cfg), color: g.color ?? null, builtin: !!g.builtin, icon: ICON(g.id), art: ART(g.id), ...extra });
 export const catalogView = () => CATALOG.map((g) => view(g, { group: g.builtin ? 'Built-in' : 'Popular' }));
+// a game a server added: Steam games get Steam's store image through the site (/api/img/steam/<appid>)
+function ownView(r, extra) {
+  const c = parse(r.config, {});
+  const steamArt = r.kind === 'steam' && Number.isInteger(c.appid) ? `/api/img/steam/${c.appid}` : null;
+  return { id: r.source_id, name: r.name, short: null, kind: r.kind, about: describe(r), source: sourceLine(r.kind, c), color: null, builtin: false, icon: null, art: steamArt, group: 'own', ...extra };
+}
 
 function describe(row) {
   const c = parse(row.config, {});
@@ -44,7 +50,7 @@ export async function serverGames(env, gid) {
   const by = new Map(subs.map((r) => [r.source_id, r]));
   const sub = (r) => ({ enabled: !!r?.enabled, channel: r?.channel_id || null, role: r?.role_id || null, lastChange: r?.last_change || null, problem: r && r.fails >= 3 ? r.last_error : null });
   const out = CATALOG.map((g) => view(g, { group: 'cat', ...sub(by.get(g.id)) }));
-  for (const r of subs) if (!BY_ID.has(r.source_id) && r.name) out.push({ id: r.source_id, name: r.name, short: null, kind: r.kind, about: describe(r), color: null, builtin: false, group: 'own', ...sub(r) });
+  for (const r of subs) if (!BY_ID.has(r.source_id) && r.name) out.push(ownView(r, sub(r)));
   return out;
 }
 
@@ -89,7 +95,7 @@ export async function userGames(env, uid, gid = null) {
   const on = new Set(mine.map((r) => r.source_id));
   const out = CATALOG.map((g) => view(g, { group: 'cat', enabled: on.has(g.id) }));
   const seen = new Set(out.map((g) => g.id));
-  const add = (r) => { if (!seen.has(r.source_id) && r.name) { seen.add(r.source_id); out.push({ id: r.source_id, name: r.name, short: null, kind: r.kind, about: describe(r), color: null, builtin: false, group: 'own', enabled: on.has(r.source_id) }); } };
+  const add = (r) => { if (!seen.has(r.source_id) && r.name) { seen.add(r.source_id); out.push(ownView(r, { enabled: on.has(r.source_id) })); } };
   mine.forEach(add);
   if (gid) (((await env.DB.prepare('SELECT s.source_id, o.name, o.kind, o.config FROM subs s JOIN sources o ON o.id = s.source_id WHERE s.guild_id = ?1').bind(gid).all()).results) || []).forEach(add);
   return out;
@@ -126,6 +132,14 @@ export async function recentUpdates(env, { guild = null, user = null }, limit = 
     ? await env.DB.prepare('SELECT u.source_id, u.title, u.url, u.created_at, o.name FROM updates u JOIN subs s ON s.source_id = u.source_id AND s.guild_id = ?1 AND s.enabled = 1 LEFT JOIN sources o ON o.id = u.source_id ORDER BY u.created_at DESC, u.id DESC LIMIT ?2').bind(guild, limit).all()
     : await env.DB.prepare('SELECT u.source_id, u.title, u.url, u.created_at, o.name FROM updates u JOIN dm_subs d ON d.source_id = u.source_id AND d.user_id = ?1 LEFT JOIN sources o ON o.id = u.source_id ORDER BY u.created_at DESC, u.id DESC LIMIT ?2').bind(user, limit).all();
   return (r.results || []).map((x) => ({ game: x.name || x.source_id, id: x.source_id, title: x.title, url: x.url || null, at: x.created_at }));
+}
+
+// the newest update of each of these games → { id: { title, url, at } } (the dashboard's "last update" line)
+export async function lastByGame(env, ids) {
+  const list = [...new Set(ids)].slice(0, 90);
+  if (!list.length) return {};
+  const r = await env.DB.prepare(`SELECT source_id, title, url, MAX(created_at) AS at FROM updates WHERE source_id IN (${list.map((_, n) => '?' + (n + 1)).join(', ')}) GROUP BY source_id`).bind(...list).all();
+  return Object.fromEntries((r.results || []).map((x) => [x.source_id, { title: x.title, url: x.url || null, at: x.at }]));
 }
 
 // a short wait (true = go ahead, false = still waiting)

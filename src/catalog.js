@@ -62,3 +62,19 @@ export const CATALOG = [
 export const BY_ID = new Map(CATALOG.map((g) => [g.id, g]));
 export const BY_APPID = new Map(CATALOG.filter((g) => g.kind === 'steam').map((g) => [Number(g.cfg.appid), g]));
 export const BUILTIN = CATALOG.filter((g) => g.builtin).map((g) => g.id);
+
+// ---- the games' pictures (05/12). Every catalogue game has a copy of its official icon (public/icons/<id>.png,
+// 128 px, also the thumbnail of its Discord messages) and of its official artwork (public/art/<id>.webp, 460x215).
+// Sources: Steam's own store images for Steam games; the games' official sites for the others (see README: Credits).
+// A Steam game added later gets Steam's store image: straight from Steam in Discord, through /api/img/steam/<appid>
+// on the website (the site only loads its own files).
+export const ICON = (id) => (BY_ID.has(id) ? `/icons/${id}.png` : null);
+export const ART = (id) => (BY_ID.has(id) ? `/art/${id}.webp` : null);
+export const steamArtUrl = (appid) => `https://shared.steamstatic.com/store_item_assets/steam/apps/${Number(appid)}/header.jpg`;
+
+// a short line: where a game's updates come from
+const SOURCE_LINE = { fortnite: "Epic's live version + client builds", valorant: 'VALORANT client version', minecraft: "Mojang's launcher", roblox: 'Roblox client builds', lol: "Riot's Data Dragon", rss: 'RSS / Atom feed' };
+export function sourceLine(kind, cfg = {}) {
+  if (kind === 'steam') return cfg.match === 'any' ? 'Steam: official news' : 'Steam: patch notes';
+  return SOURCE_LINE[kind] || kind;
+}

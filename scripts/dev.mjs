@@ -31,9 +31,21 @@ export async function startDev({ port = 9251, host = '127.0.0.1' } = {}) {
   w.discord.refuse.delete(CH2);
   w.discord.messages.length = 0;
 
+  // "Sign in with Discord", pretend: the owner signs in once (the real /auth/login → /auth/callback round trip)
+  w.env.DISCORD_CLIENT_SECRET = 'pretend-client-secret';
+  const login = await w.api('/auth/login');
+  const state = new URL(login.headers.get('location')).searchParams.get('state');
+  const cookieOf = (r, name) => r.headers.getSetCookie().find((c) => c.startsWith(name + '=')).split(';')[0];
+  w.discord.oauthCodes.devcode = OWNER;
+  const back = await w.api(`/auth/callback?code=devcode&state=${state}`, { headers: { cookie: cookieOf(login, 'pp_oauth') } });
+  // Discord's picture server isn't reachable from here: server icons and avatars show their letters instead
+  w.net.down.add('img');
+
   const links = {
     manage: `${w.env.SITE_URL}/manage#t=${await w.link('g', G, { minutes: 720 })}`,
     me: `${w.env.SITE_URL}/me#t=${await w.link('u', MEMBER, { minutes: 720 })}`,
+    servers: `${w.env.SITE_URL}/servers`,
+    session: cookieOf(back, 'pp_session'), // "pp_session=<value>": a cookie for the browser (scripts/check-site.mjs)
   };
   const server = createServer(async (req, res) => {
     try {
@@ -55,5 +67,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   console.log(`Game Update Bot (pretend Discord, recorded game data) on ${d.url}`);
   console.log(`  dashboard:     ${d.links.manage}`);
   console.log(`  personal page: ${d.links.me}`);
+  console.log(`  your servers:  ${d.links.servers} (set the cookie ${d.links.session.split('=')[0]} to sign in as the owner)`);
   console.log('Ctrl+C to stop.');
 }

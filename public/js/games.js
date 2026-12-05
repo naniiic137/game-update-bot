@@ -1,15 +1,19 @@
-import { $, h, api, themeToggle, gameAvatar } from './common.js';
+// The catalogue page: every game with its real artwork, where its updates come from, a search and a filter.
+import { $, h, api, initHeader, segmented } from './common.js';
+import { gameCard } from './cards.js';
 
-themeToggle();
-let all = [];
+initHeader();
+let all = [], kind = 'all';
+const KINDS = [['all', 'All'], ['steam', 'Steam'], ['other', 'Others']];
 const draw = () => {
   const q = $('#q').value.trim().toLowerCase();
-  const list = all.filter((g) => !q || g.name.toLowerCase().includes(q) || (g.short || '').toLowerCase().includes(q));
-  $('#grid').replaceChildren(...(list.length ? list.map((g) => h('div.card.game-card', {}, gameAvatar(g),
-    h('div', { style: 'min-width:0' }, h('h3', {}, g.name, g.builtin ? h('span.tag.ok', {}, 'Built-in') : null), h('p', {}, g.about)))) : [h('div.muted', {}, 'No game by that name. Add it with /updates add.')]));
+  const list = all.filter((g) => (!q || g.name.toLowerCase().includes(q) || (g.short || '').toLowerCase().includes(q)) && (kind === 'all' || (kind === 'steam') === (g.kind === 'steam')));
+  $('#count').textContent = `${list.length} of ${all.length} games`;
+  $('#grid').replaceChildren(...(list.length ? list.map((g) => gameCard(g, { about: true })) : [h('div.muted', { style: 'grid-column:1/-1' }, 'No game by that name. Add it with /updates add.')]));
 };
 (async () => {
-  try { all = (await api('/api/public')).catalog; } catch (e) { $('#grid').replaceChildren(h('div.muted', {}, "The catalogue couldn't be loaded.")); return; }
+  try { all = (await api('/api/public')).catalog; } catch (e) { $('#grid').replaceChildren(h('div.muted', {}, "The catalogue couldn't be loaded.")); document.body.dataset.ready = '1'; return; }
+  $('#filter').replaceChildren(segmented('Show', KINDS, kind, (k) => { kind = k; draw(); }));
   draw();
   $('#q').addEventListener('input', draw);
   document.body.dataset.ready = '1';

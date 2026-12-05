@@ -1,115 +1,139 @@
-// The server dashboard (/manage#t=<link from /updates web>).
-import { $, $$, h, api, themeToggle, takeToken, gameAvatar, switchEl, toast, ago, showError, initials } from './common.js';
+// The server dashboard (/manage#t=<link from /updates web or "Your servers">): a compact grid of game tiles (real
+// icon, name, switch); a tap opens the game's sheet (channel, ping role, test, test ping, last update).
+import { $, h, api, initHeader, takeToken, gameIcon, gameArt, avatar, switchEl, segmented, openSheet, toast, ago, showError, expiryPill } from './common.js';
+import { gameTile } from './cards.js';
 
-themeToggle();
+initHeader();
 const token = takeToken('gub-manage');
 const root = $('#app');
-const AGAIN = 'Run /updates web in your server for a new link.';
-let data = null, filter = 'all', query = '', addMode = 'steam', expTimer = null;
+const AGAIN = 'For a new one, run /updates web in your server (or open it from Your servers).';
+let data = null, filter = 'all', query = '', addMode = 'steam';
 const call = (path, opts = {}) => api('/api/manage' + path, { token, ...opts });
+const tiles = new Map();
 
 async function load() {
-  if (!token) { showError(root, { status: 401, message: 'Open this page with the link from /updates web.' }, AGAIN); return; }
+  if (!token) { showError(root, { status: 401, message: 'Open this page with the link from /updates web, or from Your servers after signing in.' }, AGAIN); return; }
   try { data = await call(''); } catch (e) { showError(root, e, AGAIN); return; }
   render();
   document.body.dataset.ready = '1';
 }
 
+const chName = (id) => { const c = data.channels.find((x) => x.id === id); return c ? (c.type === 5 ? '📢 ' : '#') + c.name : id ? '#deleted-channel' : null; };
+const roleName = (id) => { const r = data.roles.find((x) => x.id === id); return r ? '@' + r.name : id ? '@deleted-role' : null; };
+function subLine(g) {
+  if (g.problem) return ['⚠ Source unreachable lately', true];
+  if (!g.enabled) return ['Off', false];
+  const ch = chName(g.channel || data.channel) || 'no channel yet';
+  return [ch + (g.role ? ' · ' + roleName(g.role) : ''), false];
+}
 function channelSelect(value, { withDefault = false, label }) {
   const s = h('select', { 'aria-label': label });
-  if (withDefault) s.append(h('option', { value: '' }, 'Server channel'));
+  if (withDefault) s.append(h('option', { value: '' }, `Server channel${data.channel ? ' (' + chName(data.channel) + ')' : ''}`));
   else if (!value) s.append(h('option', { value: '', disabled: true, selected: true }, 'Pick a channel'));
   for (const c of data.channels) s.append(h('option', { value: c.id, selected: c.id === value }, (c.type === 5 ? '📢 ' : '# ') + c.name));
   if (value && !data.channels.some((c) => c.id === value)) s.append(h('option', { value, selected: true }, '(deleted channel)'));
   return s;
 }
-function roleSelect(value) {
-  const s = h('select', { 'aria-label': 'Role to mention' }, h('option', { value: '' }, 'No ping'));
+function roleSelect(value, label) {
+  const s = h('select', { 'aria-label': label }, h('option', { value: '' }, 'No ping'));
   for (const r of data.roles) s.append(h('option', { value: r.id, selected: r.id === value }, '@' + r.name + (r.mentionable ? '' : ' (not mentionable)')));
   return s;
 }
+function stats() {
+  const on = data.games.filter((g) => g.enabled);
+  return [h('span.stat', {}, `${on.length} game${on.length === 1 ? '' : 's'} on`), h('span.stat', {}, data.channel ? 'Updates in ' + chName(data.channel) : 'No update channel yet'),
+    h('span.stat', {}, `${on.filter((g) => g.role).length} with a ping`)];
+}
+
+async function sendTest(btn, body) {
+  btn.disabled = true;
+  try {
+    const r = await call('/test', { method: 'POST', body });
+    toast(body.ping ? (r.note || 'Test ping sent') : `Test sent to ${chName(r.channel) || 'the channel'}`);
+  } catch (e) { toast(e.message, true); } finally { setTimeout(() => { btn.disabled = false; }, 1500); }
+}
 
 function render() {
-  const minutes = () => Math.max(0, Math.round((data.expires - Date.now()) / 60000));
-  const exp = h('span.expires', { title: 'The link works for a short time only. ' + AGAIN }, `Link works for ${minutes()} more min`);
-  clearInterval(expTimer);
-  expTimer = setInterval(() => { exp.textContent = minutes() > 0 ? `Link works for ${minutes()} more min` : 'Link expired: run /updates web again'; }, 30000);
-
-  const head = h('div.app-head', {}, h('div.server-ava', { 'aria-hidden': 'true' }, initials(data.guild.name)), h('div', {}, h('h1', {}, data.guild.name), h('div.muted.small', {}, 'Game updates for this server')), exp);
+  const statsEl = h('div.stats', {}, ...stats());
+  const head = h('div.app-head', {}, avatar(data.guild.icon, data.guild.name), h('div', {}, h('h1', {}, data.guild.name), h('div.sub', {}, 'Game updates for this server'), statsEl), expiryPill(data.expires, AGAIN));
+  const refresh = () => { statsEl.replaceChildren(...stats()); for (const g of data.games) tiles.get(g.id)?.setSub(...subLine(g)); };
   const warn = !data.channel ? h('div.notice.warn', {}, 'Pick the channel where updates are posted first.') : null;
 
-  // ---- update channel
+  // ---- the update channel
   const mainSel = channelSelect(data.channel, { label: 'Update channel' });
   mainSel.addEventListener('change', async () => {
-    try { await call('/settings', { method: 'POST', body: { channel: mainSel.value } }); data.channel = mainSel.value; toast('Update channel saved'); warn?.remove(); } catch (e) { toast(e.message, true); mainSel.value = data.channel || ''; }
+    try { await call('/settings', { method: 'POST', body: { channel: mainSel.value } }); data.channel = mainSel.value; toast('Update channel saved'); warn?.remove(); refresh(); } catch (e) { toast(e.message, true); mainSel.value = data.channel || ''; }
   });
   const testBtn = h('button.btn.btn-ghost', { type: 'button' }, 'Send a test');
-  testBtn.addEventListener('click', () => sendTest(testBtn));
+  testBtn.addEventListener('click', () => sendTest(testBtn, {}));
   const channelPanel = h('div.panel', {}, h('div.panel-head', {}, h('h2', {}, 'Update channel'), h('span.muted', {}, 'Where updates go unless a game has its own channel')),
-    h('div.panel-body', {}, h('div.toolbar', {}, h('div', { style: 'flex:1 1 220px' }, mainSel), testBtn)));
+    h('div.panel-body', {}, h('div.toolbar', {}, h('div', { style: 'flex:1 1 220px;min-width:0' }, mainSel), testBtn)));
 
-  // ---- games
+  // ---- the games: a grid of tiles
   const search = h('input', { type: 'search', placeholder: 'Search games', 'aria-label': 'Search games', value: query });
   search.addEventListener('input', () => { query = search.value.trim().toLowerCase(); drawGames(); });
-  const seg = h('div.seg', { role: 'group', 'aria-label': 'Show' }, ...[['all', 'All'], ['on', 'On']].map(([k, label]) => {
-    const b = h('button', { type: 'button', 'aria-pressed': String(filter === k) }, label);
-    b.addEventListener('click', () => { filter = k; $$('button', seg).forEach((x) => x.setAttribute('aria-pressed', String(x === b))); drawGames(); });
-    return b;
-  }));
-  const count = h('span.muted');
-  const list = h('ul.game-list');
-  const gamesPanel = h('div.panel', {}, h('div.panel-head', {}, h('h2', {}, 'Games'), count, h('div.toolbar', { style: 'margin-left:auto;flex:1 1 260px;justify-content:flex-end' }, search, seg)), list);
+  const count = h('span.muted.small');
+  const grid = h('div');
+  const bar = h('div.games-bar', {}, h('h2', {}, 'Games'), count, h('div.toolbar', {}, search, segmented('Show', [['all', 'All'], ['on', 'On only']], filter, (k) => { filter = k; drawGames(); })));
   function drawGames() {
     count.textContent = `${data.games.filter((g) => g.enabled).length} on`;
     const show = data.games.filter((g) => (filter === 'all' || g.enabled) && (!query || g.name.toLowerCase().includes(query) || (g.short || '').toLowerCase().includes(query)));
-    const groups = [['cat', 'Built-in and popular'], ['own', 'Added by this server']];
-    const items = [];
-    for (const [k, title] of groups) {
+    const parts = [];
+    for (const [k, title] of [['cat', 'Built-in and popular'], ['own', 'Added by this server']]) {
       const part = show.filter((g) => g.group === k);
-      if (!part.length) continue;
-      items.push(h('li.group-title', {}, title), ...part.map(gameRow));
+      if (part.length) parts.push(h('div.group-title', {}, title), h('div.tiles', {}, ...part.map(tileFor)));
     }
-    list.replaceChildren(...(items.length ? items : [h('li.empty', {}, filter === 'on' ? 'No game is on yet. Switch some on in "All".' : 'No game by that name. Add it below.')]));
+    grid.replaceChildren(...(parts.length ? parts : [h('div.note', {}, filter === 'on' ? 'No game is on yet. Switch some on in "All".' : 'No game by that name. Add it below.')]));
   }
-  function gameRow(g) {
-    const row = h('li.game-row' + (g.enabled ? '' : '.off'), { 'data-game': g.id });
-    const sw = switchEl(g.enabled, `${g.name} updates`, async (on) => {
-      await call('/game', { method: 'POST', body: { id: g.id, enabled: on } });
-      g.enabled = on; row.classList.toggle('off', !on); count.textContent = `${data.games.filter((x) => x.enabled).length} on`;
-      toast(on ? `${g.name} is on` : `${g.name} is off`);
-    });
-    const ch = channelSelect(g.channel, { withDefault: true, label: `Channel for ${g.name}` });
-    ch.addEventListener('change', async () => { try { await call('/game', { method: 'POST', body: { id: g.id, channel: ch.value || null } }); g.channel = ch.value || null; toast('Channel saved'); } catch (e) { toast(e.message, true); ch.value = g.channel || ''; } });
-    const ro = roleSelect(g.role);
-    ro.addEventListener('change', async () => { try { await call('/game', { method: 'POST', body: { id: g.id, role: ro.value || null } }); g.role = ro.value || null; toast(ro.value ? 'Ping saved' : 'No ping'); } catch (e) { toast(e.message, true); ro.value = g.role || ''; } });
-    const test = h('button.btn.btn-ghost.btn-small', { type: 'button' }, 'Test');
-    test.addEventListener('click', () => sendTest(test, g.id));
-    const opts = h('div.opts', {}, h('div.field', {}, h('span.lbl', {}, 'Channel'), ch), h('div.field', {}, h('span.lbl', {}, 'Ping'), ro), h('div.toolbar', {}, test));
-    if (g.group === 'own') {
-      const rm = h('button.btn.btn-danger.btn-small', { type: 'button' }, 'Remove');
-      rm.addEventListener('click', async () => {
-        if (!confirm(`Remove ${g.name} from this server?`)) return;
-        try { await call('/remove', { method: 'POST', body: { id: g.id } }); data.games = data.games.filter((x) => x.id !== g.id); drawGames(); toast(`${g.name} removed`); } catch (e) { toast(e.message, true); }
-      });
-      opts.lastChild.append(rm);
-    }
-    row.append(gameAvatar(g), h('div', { style: 'min-width:0' }, h('div.name', {}, g.name), h('div.about', {}, g.about)), sw, opts);
-    if (g.problem) row.append(h('div.warn-line', {}, '⚠ The source could not be read lately: ' + g.problem));
-    return row;
+  function setEnabled(g, on) { g.enabled = on; tiles.get(g.id)?.setOn(on); refresh(); count.textContent = `${data.games.filter((x) => x.enabled).length} on`; }
+  function tileFor(g) {
+    const t = gameTile(g, { on: g.enabled, sub: subLine(g)[0], warn: subLine(g)[1], label: `${g.name} updates`,
+      onToggle: async (on) => { await call('/game', { method: 'POST', body: { id: g.id, enabled: on } }); setEnabled(g, on); toast(on ? `${g.name} is on` : `${g.name} is off`); },
+      onOpen: () => openGame(g) });
+    tiles.set(g.id, t);
+    return t;
+  }
+  function openGame(g) {
+    openSheet((d) => {
+      const sw = switchEl(g.enabled, `${g.name} updates`, async (on) => { await call('/game', { method: 'POST', body: { id: g.id, enabled: on } }); setEnabled(g, on); toast(on ? `${g.name} is on` : `${g.name} is off`); }, 'switch.big');
+      const ch = channelSelect(g.channel, { withDefault: true, label: `Channel for ${g.name}` });
+      ch.addEventListener('change', async () => { try { await call('/game', { method: 'POST', body: { id: g.id, channel: ch.value || null } }); g.channel = ch.value || null; refresh(); toast('Channel saved'); } catch (e) { toast(e.message, true); ch.value = g.channel || ''; } });
+      const ro = roleSelect(g.role, `Ping role for ${g.name}`);
+      const pingBtn = h('button.btn.btn-ghost.btn-small', { type: 'button' }, 'Test ping');
+      const pingHint = h('p.hint', {});
+      const paintPing = () => { pingBtn.disabled = !g.role; pingHint.textContent = g.role ? `Test ping really mentions ${roleName(g.role)} in ${chName(g.channel || data.channel) || 'the channel'}.` : 'Pick a ping role to test it.'; };
+      ro.addEventListener('change', async () => { try { await call('/game', { method: 'POST', body: { id: g.id, role: ro.value || null } }); g.role = ro.value || null; refresh(); paintPing(); toast(ro.value ? 'Ping saved' : 'No ping'); } catch (e) { toast(e.message, true); ro.value = g.role || ''; } });
+      const test = h('button.btn.btn-primary.btn-small', { type: 'button' }, 'Send test');
+      test.addEventListener('click', () => sendTest(test, { id: g.id }));
+      pingBtn.addEventListener('click', () => sendTest(pingBtn, { id: g.id, ping: true }));
+      paintPing();
+      const last = g.last ? h('div.kv', {}, h('span.lbl', {}, 'Last update'), g.last.url ? h('a', { href: g.last.url, target: '_blank', rel: 'noopener noreferrer' }, g.last.title) : g.last.title, ' · ', ago(g.last.at))
+        : h('div.kv', {}, h('span.lbl', {}, 'Last update'), 'None seen yet. A game you switch on starts quietly: the next update is the first one posted.');
+      const body = h('div.sheet-body', {},
+        h('div.grid2', {}, h('div.field', {}, h('span.lbl', {}, 'Channel'), ch), h('div.field', {}, h('span.lbl', {}, 'Ping role'), ro)),
+        h('div', {}, h('div.btn-row', {}, test, pingBtn), pingHint),
+        last,
+        g.problem ? h('div.kv.warn', {}, h('span.lbl', {}, 'Problem'), 'The source could not be read lately: ' + g.problem) : null,
+        h('p.hint', {}, g.about));
+      if (g.group === 'own') {
+        const rm = h('button.btn.btn-danger.btn-small', { type: 'button' }, 'Remove from this server');
+        rm.addEventListener('click', async () => {
+          if (!confirm(`Remove ${g.name} from this server?`)) return;
+          try { await call('/remove', { method: 'POST', body: { id: g.id } }); data.games = data.games.filter((x) => x.id !== g.id); d.close(); drawGames(); refresh(); toast(`${g.name} removed`); } catch (e) { toast(e.message, true); }
+        });
+        body.append(h('div', {}, rm));
+      }
+      return [gameArt(g), h('div.sheet-head', {}, gameIcon(g), h('div', { style: 'min-width:0' }, h('h2', {}, g.name), h('div.src', {}, g.source || '')), sw), body];
+    }, `${g.name} settings`);
   }
   drawGames();
 
   // ---- add a game
   const addBody = h('div.panel-body');
-  const modeSeg = h('div.seg', { role: 'group', 'aria-label': 'What to add' }, ...[['steam', 'Steam game'], ['feed', 'RSS / Atom feed']].map(([k, label]) => {
-    const b = h('button', { type: 'button', 'aria-pressed': String(addMode === k) }, label);
-    b.addEventListener('click', () => { addMode = k; $$('button', modeSeg).forEach((x) => x.setAttribute('aria-pressed', String(x === b))); drawAdd(); });
-    return b;
-  }));
-  const addPanel = h('div.panel', {}, h('div.panel-head', {}, h('h2', {}, 'Add a game'), h('div', { style: 'margin-left:auto' }, modeSeg)), addBody);
+  const addPanel = h('div.panel', {}, h('div.panel-head', {}, h('h2', {}, 'Add a game'), h('div', { style: 'margin-left:auto' }, segmented('What to add', [['steam', 'Steam game'], ['feed', 'RSS / Atom feed']], addMode, (k) => { addMode = k; drawAdd(); }))), addBody);
   async function added(r) {
     toast(r.catalog ? `${r.source.name} is on (it was in the catalogue)` : `${r.source.name} added and switched on`);
-    data = await call(''); render();
+    data = await call(''); tiles.clear(); render();
   }
   function drawAdd() {
     if (addMode === 'steam') {
@@ -117,7 +141,7 @@ function render() {
       const only = h('select', { 'aria-label': 'Which posts' }, h('option', { value: 'patch' }, 'Patch notes and updates'), h('option', { value: 'all' }, 'All official news'));
       const go = h('button.btn.btn-primary', { type: 'button' }, 'Search');
       const results = h('ul.results');
-      const search = async () => {
+      const run = async () => {
         if (q.value.trim().length < 2) return;
         go.disabled = true;
         try {
@@ -125,12 +149,12 @@ function render() {
           results.replaceChildren(...(r.results.length ? r.results.map((x) => {
             const b = h('button.btn.btn-ghost.btn-small', { type: 'button', disabled: x.on }, x.on ? 'On' : 'Add');
             b.addEventListener('click', async () => { b.disabled = true; try { await added(await call('/add', { method: 'POST', body: { steam: String(x.appid), only: only.value } })); } catch (e) { toast(e.message, true); b.disabled = false; } });
-            return h('li', {}, h('div.n', {}, x.name, h('small', {}, `Steam app ${x.appid}${x.catalog ? ' · in the catalogue' : ''}`)), b);
-          }) : [h('li', {}, h('div.n.muted', {}, 'Nothing found. Try the app id or the store link.'))]));
+            return h('li.result', {}, gameArt({ id: 'steam:' + x.appid, name: x.name, art: x.art }), h('div.r-body', {}, h('div.n', {}, x.name, h('small', {}, `Steam app ${x.appid}${x.catalog ? ' · in the catalogue' : ''}`)), b));
+          }) : [h('li.note', {}, 'Nothing found. Try the app id or the store link.')]));
         } catch (e) { toast(e.message, true); } finally { go.disabled = false; }
       };
-      go.addEventListener('click', search);
-      q.addEventListener('keydown', (e) => { if (e.key === 'Enter') search(); });
+      go.addEventListener('click', run);
+      q.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
       addBody.replaceChildren(h('div.toolbar', {}, q, go), h('div.field', { style: 'margin-top:10px' }, h('span.lbl', {}, 'Announce'), only), results);
     } else {
       const url = h('input', { type: 'url', placeholder: 'https://example.com/feed.xml', 'aria-label': 'Feed link', inputmode: 'url' });
@@ -142,29 +166,25 @@ function render() {
         try { await added(await call('/add', { method: 'POST', body: { feed: url.value.trim(), name: name.value.trim() || undefined, filter: word.value.trim() || undefined } })); } catch (e) { toast(e.message, true); } finally { go.disabled = false; }
       });
       addBody.replaceChildren(h('div.feed-form', {}, h('div.field', {}, h('span.lbl', {}, 'RSS or Atom link'), url), h('div.row2', {}, name, word), h('div', {}, go)),
-        h('p.small.muted', { style: 'margin:10px 0 0' }, 'What is in the feed now is saved, not posted: only new posts are announced.'));
+        h('p.hint', { style: 'margin-top:10px' }, 'What is in the feed now is saved, not posted: only new posts are announced.'));
     }
   }
   drawAdd();
 
-  // ---- side: latest updates, problems
-  const ups = h('ul.list', {}, ...(data.updates.length ? data.updates.map((u) => h('li', {}, h('span.g', {}, u.game), ' · ', u.url ? h('a', { href: u.url, target: '_blank', rel: 'noopener noreferrer' }, u.title) : u.title, h('span.when', {}, ago(u.at))))
-    : [h('li.muted', {}, 'No update yet for the games that are on. They show up here as they come.')]));
-  const named = (s) => String(s).replace(/<#(\d+)>/g, (m, id) => { const c = data.channels.find((x) => x.id === id); return c ? '#' + c.name : '#deleted-channel'; });
-  const probs = h('ul.list', {}, ...(data.failures.length ? data.failures.map((f) => h('li.bad', {}, named(f.error), h('span.when', {}, (f.game ? f.game + ' · ' : '') + ago(f.at))))
-    : [h('li.muted', {}, 'Nothing went wrong lately.')]));
-  const side = h('div', {}, addPanel, h('div.panel', {}, h('div.panel-head', {}, h('h2', {}, 'Latest updates')), ups),
+  // ---- latest updates, problems
+  const byId = new Map(data.games.map((g) => [g.id, g]));
+  const ups = h('ul.list', {}, ...(data.updates.length ? data.updates.map((u) => { const g = byId.get(u.id) || { id: u.id, name: u.game }; return h('li', {}, gameIcon(g), h('div', { style: 'min-width:0' }, h('span.g', {}, u.game), ' · ', u.url ? h('a.t', { href: u.url, target: '_blank', rel: 'noopener noreferrer' }, u.title) : h('span.t', {}, u.title), h('span.when', {}, ago(u.at)))); })
+    : [h('li.plain.muted', {}, 'No update yet for the games that are on. They show up here as they come.')]));
+  const named = (s) => String(s).replace(/<#(\d+)>/g, (m, id) => chName(id) || '#deleted-channel');
+  const probs = h('ul.list', {}, ...(data.failures.length ? data.failures.map((f) => h('li.plain.bad', {}, named(f.error), h('span.when', {}, (f.game ? f.game + ' · ' : '') + ago(f.at))))
+    : [h('li.plain.muted', {}, 'Nothing went wrong lately.')]));
+  const side = h('div.stack', {}, h('div.panel', {}, h('div.panel-head', {}, h('h2', {}, 'Latest updates')), ups),
     h('div.panel', {}, h('div.panel-head', {}, h('h2', {}, 'Problems')), probs),
     h('div.panel', {}, h('div.panel-head', {}, h('h2', {}, 'Good to know')), h('div.panel-body.small.muted', {},
-      h('p', {}, 'Changes save right away. A game you switch on starts quietly: the next update is the first one posted.'),
-      h('p', { style: 'margin:0' }, 'Members can follow games in their own DMs with /updates dm.'))));
+      h('p', {}, 'Changes save right away. Tap a game for its channel, its ping role and the tests.'),
+      h('p', { style: 'margin:0' }, 'Only admins can use PatchPing in this server. Members can still get updates in their own DMs with /updates dm in their DMs with PatchPing.'))));
 
-  root.replaceChildren(head, h('div.layout', {}, h('div', {}, warn, channelPanel, h('div', { style: 'height:18px' }), gamesPanel), side));
-}
-
-async function sendTest(btn, id) {
-  btn.disabled = true;
-  try { const r = await call('/test', { method: 'POST', body: id ? { id } : {} }); const c = data.channels.find((x) => x.id === r.channel); toast(`Test sent${c ? ' to #' + c.name : ''}`); } catch (e) { toast(e.message, true); } finally { setTimeout(() => { btn.disabled = false; }, 1500); }
+  root.replaceChildren(head, warn || '', channelPanel, bar, grid, h('div.cols-2', {}, addPanel, side));
 }
 
 load();

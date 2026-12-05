@@ -10,6 +10,8 @@ export const FIX = {
   valheimRss: fx('valheim-rss.xml'),
 };
 export const clone = (x) => structuredClone(x);
+// a 1x1 PNG (the pretend picture servers answer with it)
+const PNG = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
 
 export function fakeNet() {
   const s = {
@@ -47,6 +49,11 @@ export function fakeNet() {
     }
     if (u.host === 'store.steampowered.com' && u.pathname === '/api/storesearch/') return res(200, s.search[String(u.searchParams.get('term')).toLowerCase()] || { total: 0, items: [] });
     if (u.host === 'store.steampowered.com' && u.pathname === '/api/appdetails') { const id = u.searchParams.get('appids'); return res(200, s.apps[id] || { [id]: { success: false } }); }
+    // pictures (the website's /api/img/*): a tiny PNG for any Steam store image or Discord icon / avatar
+    if (u.host === 'shared.steamstatic.com' || u.host === 'cdn.discordapp.com') {
+      if (s.down.has('img') || /\/0\/header\.jpg$/.test(u.pathname)) return res(404, 'not found', 'text/plain');
+      return new Response(PNG, { status: 200, headers: { 'content-type': u.host === 'cdn.discordapp.com' ? 'image/png' : 'image/jpeg' } });
+    }
     if (s.feeds[url] != null) return res(200, s.feeds[url], 'application/rss+xml');
     if (u.host.endsWith('.example') || u.host === 'feeds.test') return res(404, 'not found', 'text/plain');
     throw new TypeError('no network in tests: ' + url);

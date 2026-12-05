@@ -11,7 +11,7 @@ test('the migrations apply to an empty database, in order, and make every table'
   assert.ok(files.length >= 1 && files.every((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f)));
   const db = new FakeD1().migrate();
   const tables = db.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map((r) => r.name);
-  assert.deepEqual(tables, ['cooldowns', 'deliveries', 'dm_subs', 'dm_users', 'failures', 'guilds', 'sources', 'subs', 'updates']);
+  assert.deepEqual(tables, ['cooldowns', 'deliveries', 'dm_subs', 'dm_users', 'failures', 'guilds', 'sources', 'subs', 'updates', 'web_sessions']);
   const idx = db.rows("SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'").map((r) => r.name);
   for (const i of ['deliveries_due', 'subs_source', 'dm_subs_source', 'failures_guild']) assert.ok(idx.includes(i), i);
 });

@@ -16,7 +16,10 @@ describe('the command definition', () => {
     assert.deepEqual(COMMAND.options.map((o) => o.name), ['setup', 'games', 'add', 'channel', 'ping', 'test', 'list', 'web', 'dm', 'help']);
     assert.deepEqual(COMMAND.contexts, [0, 1, 2]);
     assert.deepEqual(COMMAND.integration_types, [0, 1]);
-    assert.equal(COMMAND.default_member_permissions, undefined, 'members can use list / dm / help');
+    assert.equal(COMMAND.default_member_permissions, '32', '05/12: hidden in servers for members without Manage Server');
+    const test = COMMAND.options.find((s) => s.name === 'test');
+    assert.deepEqual(test.options.map((o) => [o.name, o.type]), [['game', 3], ['ping', 5], ['where', 3]]);
+    assert.deepEqual(test.options[2].choices.map((c) => c.value), ['channel', 'dm']);
     for (const s of COMMAND.options) {
       assert.ok(s.description.length <= 100 && s.name.length <= 32);
       let optional = false;
@@ -26,34 +29,80 @@ describe('the command definition', () => {
 });
 
 describe('permissions and ephemeral answers', () => {
-  const managerOnly = [
+  // 05/12, the owner: in a server nobody but its admins can use the bot, for anything
+  const ALL = [
     ['setup', []], ['games', []], ['add', [opt('steam', '892970')]], ['channel', [opt('game', 'cs2')]], ['ping', [opt('game', 'cs2')]],
-    ['test', []], ['web', []],
+    ['test', []], ['test', [opt('game', 'fortnite'), opt('ping', true, 5)]], ['test', [opt('where', 'dm')]], ['list', []], ['web', []],
+    ['dm', []], ['dm', [opt('game', 'cs2')]], ['help', []],
   ];
-  for (const [sub, options] of managerOnly) {
-    test(`/updates ${sub} needs Manage Server`, async () => {
+  const snapshot = (w) => JSON.stringify(['guilds', 'subs', 'dm_users', 'dm_subs', 'sources', 'cooldowns'].map((t) => w.rows(`SELECT * FROM ${t}`)));
+  for (const [sub, options] of ALL) {
+    test(`a member without Manage Server: /updates ${sub} ${options.map((o) => o.name).join(' ')} is refused, nothing changes`, async () => {
       const w = await world();
+      await ownerServer(w);
+      const before = snapshot(w), msgs = w.discord.messages.length, edits = w.discord.edits.length;
       const r = await w.cmd(sub, options, { user: MEMBER, perms: NOTHING });
       assert.equal(r.json.type, 4);
       assert.ok(isEphemeral(r));
-      assert.match(r.json.data.content, /Manage Server/);
-      assert.equal(w.rows('SELECT * FROM guilds').length, 0, 'nothing saved');
-      assert.equal(w.discord.messages.length, 0);
+      assert.match(r.json.data.content, /managed by this server's admins/);
+      assert.match(r.json.data.content, /\/updates dm/, 'tells them where they can get updates');
+      assert.equal(snapshot(w), before, 'nothing saved');
+      assert.equal(w.discord.messages.length, msgs, 'nothing posted');
+      assert.equal(w.discord.edits.length, edits);
     });
   }
+  test('the permission matrix: nothing / Manage Server / Administrator, in a server and in DMs', async () => {
+    const w = await world();
+    await ownerServer(w);
+    const cases = [
+      // [where, perms, sub, options, allowed]
+      ['server', NOTHING, 'games', [], false], ['server', MANAGE, 'games', [], true], ['server', ADMIN, 'games', [], true],
+      ['server', String(0x400 | 0x800), 'list', [], false], ['server', MANAGE, 'list', [], true], ['server', ADMIN, 'help', [], true],
+      ['server', NOTHING, 'help', [], false], ['server', MANAGE, 'dm', [], true], ['server', NOTHING, 'dm', [], false],
+      ['dm', null, 'dm', [], true], ['dm', null, 'help', [], true], ['dm', null, 'games', [], false], ['dm', null, 'list', [], false],
+    ];
+    for (const [where, perms, sub, options, allowed] of cases) {
+      const r = await w.cmd(sub, options, where === 'dm' ? { guild: null, user: MEMBER } : { user: MEMBER, perms });
+      const text = r.json.data?.content || '';
+      const refused = /managed by this server's admins|works in a server, for its admins/.test(text);
+      assert.equal(!refused, allowed, `${where} ${perms} /updates ${sub}: ${text.slice(0, 80)}`);
+    }
+  });
+  test("a member pressing an admin's old menus and buttons: refused privately, the message is never changed", async () => {
+    const w = await world();
+    await ownerServer(w);
+    const before = snapshot(w), msgs = w.discord.messages.length;
+    for (const [cid, values] of [['g:cat:0', ['rust']], ['g:own:0', []], ['d:cat:0', ['cs2']], ['dmtest', undefined], ['zzz', []]]) {
+      const r = await w.post(w.payload({ type: 3, custom_id: cid, values, user: MEMBER, perms: NOTHING, message: { components: [] } }));
+      assert.equal(r.json.type, 4, `${cid}: a new private answer, never an edit (type 7) of the admin's message`);
+      assert.ok(isEphemeral(r));
+      assert.match(r.json.data.content, /managed by this server's admins/);
+    }
+    assert.equal(snapshot(w), before);
+    assert.equal(w.discord.messages.length, msgs, 'no test DM either');
+  });
+  test('autocomplete for a member: nothing (no server games, no Steam search)', async () => {
+    const w = await world();
+    await ownerServer(w);
+    w.net.calls.length = 0;
+    for (const [sub, name] of [['channel', 'game'], ['test', 'game'], ['dm', 'game'], ['add', 'steam']]) {
+      const r = await w.auto(sub, [{ type: 3, name, value: 'va', focused: true }], { user: MEMBER, perms: NOTHING });
+      assert.deepEqual(r.json, { type: 8, data: { choices: [] } }, sub);
+    }
+    assert.equal(w.net.calls.length, 0);
+  });
   test('Administrator counts as Manage Server', async () => {
     const w = await world();
     const r = await w.cmd('games', [], { perms: ADMIN });
     assert.ok(r.json.data.components.length >= 1);
   });
-  for (const sub of ['list', 'dm', 'help']) {
-    test(`/updates ${sub} is for everyone, and ephemeral`, async () => {
+  for (const [sub, options] of [['dm', []], ['help', []], ['test', [opt('where', 'dm')]]]) {
+    test(`in DMs with the bot, /updates ${sub} ${options.map((o) => o.value).join(' ')} is for everyone, and ephemeral`, async () => {
       const w = await world();
-      await ownerServer(w);
-      const r = await w.cmd(sub, [], { user: MEMBER, perms: NOTHING });
-      assert.equal(r.json.type, 4);
+      const r = await w.cmd(sub, options, { guild: null, user: MEMBER });
+      assert.ok([4, 5].includes(r.json.type));
       assert.ok(isEphemeral(r));
-      assert.doesNotMatch(r.json.data.content, /Manage Server\*\* permission/);
+      assert.doesNotMatch(content(w, r), /managed by this server's admins|works in a server, for its admins/);
     });
   }
   test('every answer of every subcommand is ephemeral', async () => {
@@ -133,6 +182,7 @@ describe('/updates games (select menus)', () => {
     await w.cmd('setup', []);
     const r = await w.select('g:cat:0', ['fortnite'], { user: MEMBER, perms: NOTHING });
     assert.match(r.json.data.content, /Manage Server/);
+    assert.equal(r.json.type, 4);
     assert.equal(w.rows('SELECT * FROM subs').length, 0);
   });
   test('/updates games with no channel yet uses this channel', async () => {
@@ -268,7 +318,7 @@ describe('/updates test, list, web, help', () => {
     await w.cmd('test', []);
     assert.match(w.lastEdit().content, /couldn't be posted.*View Channel/);
   });
-  test('list: channels, games, pings; problems only for managers', async () => {
+  test('list: channels, games, pings, problems; members get nothing', async () => {
     const w = await world();
     await ownerServer(w);
     w.db.db.prepare("INSERT INTO failures (guild_id, error, at) VALUES (?, 'Couldn''t post in <#1>', ?)").run(G, Date.now());
@@ -276,9 +326,9 @@ describe('/updates test, list, web, help', () => {
     assert.match(m.json.data.content, /Games on \(4\)/);
     assert.match(m.json.data.content, /Recent problems/);
     const p = await w.cmd('list', [], { user: MEMBER, perms: NOTHING });
-    assert.doesNotMatch(p.json.data.content, /Recent problems/);
+    assert.doesNotMatch(p.json.data.content, /Recent problems|Games on/);
     const empty = await world();
-    assert.match((await empty.cmd('list', [], { perms: NOTHING })).json.data.content, /Nothing set up/);
+    assert.match((await empty.cmd('list', [], { perms: MANAGE })).json.data.content, /Nothing set up/);
   });
   test('web: a private link button for this server', async () => {
     const w = await world();
@@ -304,22 +354,25 @@ describe('/updates test, list, web, help', () => {
 });
 
 describe('/updates dm', () => {
-  test('toggle one game, in a server or in DMs', async () => {
+  test('toggle one game, in DMs (anyone) or in a server (its admins)', async () => {
     const w = await world();
-    let r = await w.cmd('dm', [opt('game', 'cs2')], { user: MEMBER, perms: NOTHING });
+    let r = await w.cmd('dm', [opt('game', 'cs2')], { guild: null, user: MEMBER });
     assert.match(r.json.data.content, /You'll get \*\*Counter-Strike 2\*\*/);
     assert.deepEqual(w.rows('SELECT user_id, source_id FROM dm_subs'), [{ user_id: MEMBER, source_id: 'cs2' }]);
     r = await w.cmd('dm', [opt('game', 'cs2')], { guild: null, user: MEMBER });
     assert.match(r.json.data.content, /No more/);
     assert.equal(w.rows('SELECT * FROM dm_subs').length, 0);
+    r = await w.cmd('dm', [opt('game', 'cs2')], { user: OWNER, perms: MANAGE });
+    assert.deepEqual(w.rows('SELECT user_id, source_id FROM dm_subs'), [{ user_id: OWNER, source_id: 'cs2' }]);
   });
-  test('no game: menus + a personal page link; the menu saves; the link opens the personal page', async () => {
+  test('no game: menus + a personal page link + a test DM button; the menu saves; the link opens the personal page', async () => {
     const w = await world();
     const r = await w.cmd('dm', [], { guild: null, user: MEMBER });
     const rows = r.json.data.components;
     assert.equal(rows[0].components[0].custom_id, 'd:cat:0');
     const link = rows[rows.length - 1].components[0];
     assert.match(link.url, /\/me#t=v1\./);
+    assert.equal(rows[rows.length - 1].components[1].custom_id, 'dmtest');
     const s = await w.select('d:cat:0', ['valorant', 'deadlock'], { guild: null, user: MEMBER, message: { components: rows } });
     assert.equal(s.json.type, 7);
     assert.deepEqual(w.rows('SELECT source_id FROM dm_subs ORDER BY source_id').map((x) => x.source_id), ['deadlock', 'valorant']);
@@ -332,21 +385,123 @@ describe('/updates dm', () => {
   test('using /updates dm again lifts a DM pause', async () => {
     const w = await world();
     w.db.db.prepare('INSERT INTO dm_users (user_id, blocked_at, created_at) VALUES (?, 1, 0)').run(MEMBER);
-    await w.cmd('dm', [], { user: MEMBER, perms: NOTHING });
+    await w.cmd('dm', [], { guild: null, user: MEMBER });
     assert.equal(w.rows('SELECT blocked_at FROM dm_users')[0].blocked_at, null);
   });
-  test("in a server, that server's added games can be followed too", async () => {
+  test("in a server, its admins can follow that server's added games in their DMs too", async () => {
     const w = await world();
     await w.cmd('setup', []);
     await w.cmd('add', [opt('feed', 'https://store.steampowered.com/feeds/news/app/892970/'), opt('name', 'Valheim blog')]);
     const id = w.rows("SELECT id FROM sources WHERE kind = 'rss'")[0].id;
-    const r = await w.cmd('dm', [opt('game', id)], { user: MEMBER, perms: NOTHING });
+    const r = await w.cmd('dm', [opt('game', id)], { user: OWNER, perms: MANAGE });
     assert.match(r.json.data.content, /Valheim blog/);
     const elsewhere = await w.cmd('dm', [], { guild: null, user: FRIEND_ID });
     assert.ok(!JSON.stringify(elsewhere.json.data.components).includes(id), "not offered outside that server to someone who doesn't follow it");
   });
 });
 const FRIEND_ID = '200000000000000005';
+
+describe('/updates test: ping:True and where:dm', () => {
+  const roleOpt = (id, extra = {}) => ({ options: [opt('game', 'fortnite'), opt('role', id, 8)], resolved: { roles: { [id]: { id, name: 'r', mentionable: true, ...extra } } } });
+  test("ping:True with a ping role: the test really mentions it (and only it), and says so", async () => {
+    const w = await world();
+    await ownerServer(w);
+    await w.post(w.payload({ sub: 'ping', ...roleOpt(ROLE) }));
+    w.discord.messages.length = 0;
+    await w.cmd('test', [opt('game', 'fortnite'), opt('ping', true, 5)]);
+    const m = w.discord.messages[0];
+    assert.equal(m.channel, CH1);
+    assert.equal(m.content, `<@&${ROLE}> (test ping)`);
+    assert.deepEqual(m.allowed_mentions, { roles: [ROLE] });
+    assert.match(m.embeds[0].title, /TEST .*Fortnite/);
+    assert.match(w.lastEdit().content, new RegExp(`Test sent.*mentioned <@&${ROLE}>`, 's'));
+    assert.doesNotMatch(w.lastEdit().content, /may not notify/);
+  });
+  test('ping:True with a role nobody can mention: sent, with a warning', async () => {
+    const w = await world();
+    await ownerServer(w);
+    await w.post(w.payload({ sub: 'ping', ...roleOpt(ROLE_QUIET, { mentionable: false }) }));
+    await w.cmd('test', [opt('game', 'fortnite'), opt('ping', true, 5)]);
+    assert.match(w.lastEdit().content, /may not notify/);
+    // the bot may mention every role: no warning
+    await w.db.db.prepare('DELETE FROM cooldowns').run();
+    await w.cmd('test', [opt('game', 'fortnite'), opt('ping', true, 5)], { appPerms: String(19456 + 131072) });
+    assert.doesNotMatch(w.lastEdit().content, /may not notify/);
+  });
+  test('ping:True without a ping role: no mention, it says none is set', async () => {
+    const w = await world();
+    await ownerServer(w);
+    w.discord.messages.length = 0;
+    await w.cmd('test', [opt('game', 'valorant'), opt('ping', true, 5)]);
+    const m = w.discord.messages[0];
+    assert.equal(m.content, undefined);
+    assert.deepEqual(m.allowed_mentions, { parse: [] });
+    assert.match(w.lastEdit().content, /No ping role is set for VALORANT.*\/updates ping/s);
+  });
+  test('ping:True: a deleted role is not mentioned; no game asks for one', async () => {
+    const w = await world();
+    await ownerServer(w);
+    await w.post(w.payload({ sub: 'ping', ...roleOpt('600000000000000077') }));
+    w.discord.messages.length = 0;
+    await w.cmd('test', [opt('game', 'fortnite'), opt('ping', true, 5)]);
+    assert.equal(w.discord.messages[0].content, undefined);
+    assert.match(w.lastEdit().content, /no longer exists/);
+    const r = await w.cmd('test', [opt('ping', true, 5)]);
+    assert.match(r.json.data.content, /Add `game:`/);
+  });
+  test('test messages show the real game icon (catalogue) or Steam\'s image (added Steam games)', async () => {
+    const w = await world();
+    await ownerServer(w);
+    w.discord.messages.length = 0;
+    await w.cmd('test', [opt('game', 'valorant')]);
+    assert.equal(w.discord.messages[0].embeds[0].thumbnail.url, 'https://gub.example/icons/valorant.png');
+    w.net.apps[620] = { 620: { success: true, data: { type: 'game', name: 'Portal 2' } } };
+    w.net.steam['620'] = { appnews: { newsitems: [] } };
+    await w.cmd('add', [opt('steam', '620')]);
+    await w.db.db.prepare('DELETE FROM cooldowns').run();
+    await w.cmd('test', [opt('game', 'steam:620')]);
+    assert.equal(w.discord.messages.at(-1).embeds[0].thumbnail.url, 'https://shared.steamstatic.com/store_item_assets/steam/apps/620/header.jpg');
+  });
+  test('where:dm sends a labelled test DM to the person who asked, remembers the DM, lifts a pause; 30 s between', async () => {
+    const w = await world();
+    w.db.db.prepare('INSERT INTO dm_users (user_id, blocked_at, created_at) VALUES (?, 1, 0)').run(MEMBER);
+    const r = await w.cmd('test', [opt('where', 'dm'), opt('game', 'cs2')], { guild: null, user: MEMBER });
+    assert.equal(r.json.type, 5);
+    const m = w.discord.messages.at(-1);
+    assert.equal(m.dmUser, MEMBER);
+    assert.match(m.content, /This is a test DM from PatchPing/);
+    assert.match(m.embeds[0].title, /TEST .*CS2/);
+    assert.equal(m.embeds[0].thumbnail.url, 'https://gub.example/icons/cs2.png');
+    assert.match(w.lastEdit().content, /Test DM sent/);
+    assert.deepEqual(w.rows('SELECT dm_channel_id, blocked_at FROM dm_users')[0], { dm_channel_id: m.channel, blocked_at: null });
+    const again = await w.cmd('test', [opt('where', 'dm')], { guild: null, user: MEMBER });
+    assert.match(again.json.data.content, /30 seconds/);
+  });
+  test('where:dm with closed DMs: says why and how to fix it', async () => {
+    const w = await world();
+    w.discord.closedDms.add(MEMBER);
+    await w.cmd('test', [opt('where', 'dm')], { guild: null, user: MEMBER });
+    assert.match(w.lastEdit().content, /❌ Discord refused the DM: your DMs are closed.*add PatchPing to your apps/s);
+    assert.equal(w.discord.messages.length, 0);
+  });
+  test('an admin in a server: where:dm goes to their own DMs, not the channel; the "Send me a test DM" button too', async () => {
+    const w = await world();
+    await ownerServer(w);
+    w.discord.messages.length = 0;
+    await w.cmd('test', [opt('where', 'dm')]);
+    assert.equal(w.discord.messages[0].dmUser, OWNER);
+    w.db.db.prepare('DELETE FROM cooldowns').run();
+    const b = await w.post(w.payload({ type: 3, custom_id: 'dmtest', guild: null, user: MEMBER }));
+    assert.equal(b.json.type, 5);
+    assert.ok(isEphemeral(b));
+    assert.equal(w.discord.messages.at(-1).dmUser, MEMBER);
+  });
+  test('in DMs, a channel test points to the server', async () => {
+    const w = await world();
+    const r = await w.cmd('test', [], { guild: null, user: MEMBER });
+    assert.match(r.json.data.content, /works in a server/);
+  });
+});
 
 describe('autocomplete', () => {
   test('Steam games from the store search, catalogue games marked', async () => {

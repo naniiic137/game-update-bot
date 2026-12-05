@@ -17,6 +17,7 @@ import { buildEmbed, titleOf } from './embeds.js';
 import { makeDiscord, explain, GONE_CHANNEL, MISSING_ACCESS, MISSING_PERMS, CANNOT_DM, UNKNOWN_GUILD, UNKNOWN_USER } from './discord.js';
 import { failureStmt, LIMITS } from './store.js';
 import { BY_ID } from './catalog.js';
+import { siteOf } from './site.js';
 import { parse, httpUrl, MINUTE, HOUR, DAY } from './util.js';
 
 export const RUN = {
@@ -75,7 +76,7 @@ export async function checkSources(env, now, net, sum) {
     for (const ev of d.events) {
       let info = ev.info;
       if (k.enrich) { try { info = await k.enrich(info, net); } catch { /* flavour text only */ } }
-      const embed = buildEmbed(src, info, now);
+      const embed = buildEmbed(src, info, now, siteOf(env));
       st.push(env.DB.prepare('INSERT OR IGNORE INTO updates (source_id, ukey, title, url, embed, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)').bind(row.id, ev.key, titleOf(src, info), httpUrl(info.url) || null, JSON.stringify(embed), now));
       st.push(env.DB.prepare(FAN_CHANNELS).bind(row.id, ev.key, now));
       st.push(env.DB.prepare(FAN_DMS).bind(row.id, ev.key, now));
@@ -189,5 +190,6 @@ export async function purge(env, now) {
     env.DB.prepare('DELETE FROM subs WHERE guild_id IN (SELECT id FROM guilds WHERE removed_at IS NOT NULL AND removed_at < ?1)').bind(now - 30 * DAY),
     env.DB.prepare('DELETE FROM guilds WHERE removed_at IS NOT NULL AND removed_at < ?1').bind(now - 30 * DAY),
     env.DB.prepare('DELETE FROM cooldowns WHERE until < ?1').bind(now),
+    env.DB.prepare('DELETE FROM web_sessions WHERE expires_at < ?1').bind(now),
   ]);
 }

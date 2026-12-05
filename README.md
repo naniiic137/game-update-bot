@@ -2,7 +2,7 @@
 
 **Website and invite: https://patchping.pages.dev**
 
-A Discord bot that posts a message when a game gets an update, in **any server** that adds it, in **any channel** you pick. Fortnite, VALORANT, CS2 and Deadlock are built in, 21 more popular games are ready to switch on, and you can add **any Steam game** or **any RSS / Atom feed** yourself. A simple website lets server managers switch games on and off, and anyone can get updates in their **DMs**.
+A Discord bot that posts a message when a game gets an update, in **any server** that adds it, in **any channel** you pick. Fortnite, VALORANT, CS2 and Deadlock are built in, 21 more popular games are ready to switch on, and you can add **any Steam game** or **any RSS / Atom feed** yourself. Every message shows the game's real icon. A website dashboard lets server admins switch games on and off, and anyone can get updates in their **DMs**.
 
 It runs on Cloudflare Workers + D1 on the free plan: no server to keep running, no npm dependencies.
 
@@ -10,7 +10,17 @@ It runs on Cloudflare Workers + D1 on the free plan: no server to keep running, 
 
 1. Open the bot's website and press **Add to Discord** (it asks for View Channels, Send Messages and Embed Links only; a second invite adds "Mention All Roles" for pinging roles that aren't mentionable).
 2. In the channel where updates should go: `/updates setup`.
-3. Pick games: `/updates games` (a menu), or `/updates web` for a private page with a switch per game.
+3. Pick games: `/updates games` (a menu), or the dashboard: **Sign in with Discord** on the website → Your servers (when sign-in is turned on), or `/updates web` in your server → **Open the dashboard**.
+
+## Who can use it
+
+**In a server, PatchPing is for its admins only** (Manage Server or Administrator):
+
+- `/updates` is registered with `default_member_permissions` = Manage Server, so members without it don't even see the command in a server.
+- A server owner can change who sees it in **Server Settings → Integrations → PatchPing**. Even then, the bot itself checks Manage Server / Administrator on **every** command, select menu, button and autocomplete in a server, and answers anyone else (privately) that PatchPing is managed by the server's admins. A member pressing the menu of an admin's old message gets that answer; the message is never changed.
+- The website dashboard only opens with a link an admin got from `/updates web`, or after **Sign in with Discord** for a server where Discord says the person has Manage Server or Administrator right now (checked again each time a dashboard is opened).
+
+**In DMs with PatchPing, everyone** can use `/updates dm` (their own DM updates and the personal page), `/updates test where:dm` (a test DM) and `/updates help`. Members get the server's updates in its channels like everyone else.
 
 ## Commands
 
@@ -18,17 +28,17 @@ Everything is one command, `/updates`. Every answer is only visible to you.
 
 | Command | Who | What it does |
 |---|---|---|
-| `/updates setup [channel]` | Manage Server | The channel for updates (this channel by default). The bot posts a short confirmation there, so you know it can. |
-| `/updates games` | Manage Server | Turn games on or off with select menus. |
-| `/updates add steam:<name, app id or store link> [only] [name]` | Manage Server | Add any Steam game. Start typing to search the Steam store. `only`: patch notes and updates (default) or all official news. |
-| `/updates add feed:<link> [name] [filter]` | Manage Server | Add any RSS or Atom feed. `filter`: only posts whose title has that word. |
-| `/updates channel game [channel]` | Manage Server | A game's own channel (empty = back to the server channel). |
-| `/updates ping game [role]` | Manage Server | Mention a role when that game updates (empty = no ping). |
-| `/updates test [game]` | Manage Server | Send a test message (one every 30 seconds). |
-| `/updates web [revoke]` | Manage Server | A private link to manage this server on the website (30 minutes, this server only). `revoke` cancels every older link. |
-| `/updates list` | Everyone | What this server follows and where it goes (managers also see recent problems). |
-| `/updates dm [game]` | Everyone, also in DMs | Your own DM updates: toggle one game, or get menus and a private page. |
-| `/updates help` | Everyone | A short guide. |
+| `/updates setup [channel]` | Admins | The channel for updates (this channel by default). The bot posts a short confirmation there, so you know it can. |
+| `/updates games` | Admins | Turn games on or off with select menus. |
+| `/updates add steam:<name, app id or store link> [only] [name]` | Admins | Add any Steam game. Start typing to search the Steam store. `only`: patch notes and updates (default) or all official news. |
+| `/updates add feed:<link> [name] [filter]` | Admins | Add any RSS or Atom feed. `filter`: only posts whose title has that word. |
+| `/updates channel game [channel]` | Admins | A game's own channel (empty = back to the server channel). |
+| `/updates ping game [role]` | Admins | Mention a role when that game updates (empty = no ping). |
+| `/updates test [game] [ping] [where]` | Admins; `where:dm` anyone in DMs | Send a test message (one every 30 seconds). `ping:True` really mentions that game's ping role (or says none is set, or that the role was deleted or can't be mentioned). `where:dm` sends a test DM, clearly labelled as a test, to the person who asks, and says why if Discord refuses (DMs closed). |
+| `/updates web [revoke]` | Admins | A private link to manage this server on the website (30 minutes, this server only). `revoke` cancels every older link. |
+| `/updates list` | Admins | What this server follows, where it goes, and recent problems. |
+| `/updates dm [game]` | Anyone in DMs; admins in servers | Your own DM updates: toggle one game, or get menus, a private page and a **Send me a test DM** button. |
+| `/updates help` | Anyone in DMs; admins in servers | A short guide. |
 
 ## Games
 
@@ -47,7 +57,22 @@ Everything is one command, `/updates`. Every answer is only visible to you.
 
 ### Adding a game to the catalogue (for the code)
 
-Add an entry to `CATALOG` in `src/catalog.js`. A Steam game needs only its app id and which posts count (`tag: true` for Steam's `patchnotes` tag, `title:` a pattern for the post title). Another kind of source is a `read` + `diff` pair in `src/sources.js`. Add a recorded response to `tests/kit/fixtures` and a test.
+Add an entry to `CATALOG` in `src/catalog.js`. A Steam game needs only its app id and which posts count (`tag: true` for Steam's `patchnotes` tag, `title:` a pattern for the post title). Another kind of source is a `read` + `diff` pair in `src/sources.js`. Add a recorded response to `tests/kit/fixtures` and a test. Add its pictures too (the tests check every catalogue game has them): `public/icons/<id>.png` (128 x 128, the official icon) and `public/art/<id>.webp` (460 x 215, the official artwork).
+
+### Pictures
+
+Every catalogue game shows its real icon and artwork: on the website (copies in `public/icons` and `public/art`; the site only loads its own files) and as the thumbnail of its Discord messages (`<SITE_URL>/icons/<id>.png`). A Steam game added later with `/updates add` shows Steam's own store image: straight from Steam in Discord, and through `/api/img/steam/<app id>` on the website (the Worker fetches it from Steam's image server; server icons and avatars come through `/api/img` the same way). Feeds show their letters.
+
+## Credits
+
+Game names, logos, icons and artwork belong to their owners (Epic Games, Riot Games, Valve, Mojang / Microsoft, Roblox Corporation, and each game's studio and publisher). PatchPing shows small copies only to identify which game an update is about; it is not affiliated with any of them. Where they come from (05/12/2026):
+
+- **Steam games** (CS2, Deadlock, Dota 2, TF2, Rust, PUBG, Apex Legends, Rainbow Six Siege, Marvel Rivals, THE FINALS, Dead by Daylight, Valheim, Rocket League, Baldur's Gate 3, Helldivers 2, Call of Duty, Palworld, Terraria, Hunt: Showdown 1896): the icon is the game's own Steam client icon (Steam's community image server); Dota 2's is the emblem of its Steam logo, and Helldivers 2, Valheim and Hunt (whose client icons are 32 px or missing) use the top of their Steam library capsule. The artwork is each game's Steam store header image.
+- **Fortnite**: Epic's key art from the Fortnite page of the Epic Games Store (fortnite.com refuses automated requests).
+- **VALORANT**: the icon and artwork of playvalorant.com.
+- **League of Legends**: the icon and share image of leagueoflegends.com.
+- **Roblox**: the app icon and share image of roblox.com.
+- **Minecraft** (and its snapshots): the icon and key art of minecraft.net.
 
 ## How it works
 
@@ -55,14 +80,16 @@ Add an entry to `CATALOG` in `src/catalog.js`. A Steam game needs only its app i
 - **Never twice.** One update per game and key, one delivery per update and place (both enforced by the database). The first read of a newly followed game only saves what is there; so does a read after more than 2 days without one. A post older than 7 days is never "new".
 - **Never a flood.** At most 3 messages per channel and 5 per server in one run, 20 per server an hour; the rest follow in the next runs. Discord's rate limits are respected (a short `retry_after` is waited out, a long one waits for the next run, a global one stops the run). Each run stays under the free plan's 50 requests.
 - **Cleaning up.** A deleted channel is forgotten and the server is told (in `/updates list` and on the website). After 3 refused posts in a row the bot asks Discord whether it is still in the server; if not, nothing is sent there and its settings are removed after 30 days. A person whose DMs are closed is paused until they use `/updates dm` again.
-- **The website** is served by the same Worker: a landing page, the game catalogue, the server dashboard and the personal DM page. There is no Discord sign-in: `/updates web` and `/updates dm` give a signed link (HMAC) that works for 30 minutes and only for that server or person. The link sits after `#` in the address, so it is never sent to a server or in a referrer, and the page removes it from the address bar.
+- **The website** is served by the same Worker: a landing page, the game catalogue, the server dashboard (a compact grid of game tiles; a tap opens the game's channel, ping role, test, test ping and last update), the personal DM page (with **Test my DMs**) and "Your servers". The dashboard opens with a signed link (HMAC) that works for 30 minutes and only for that server or person, from `/updates web` and `/updates dm`, or from "Your servers" after signing in. The link sits after `#` in the address, so it is never sent to a server or in a referrer, and the page removes it from the address bar.
+- **Sign in with Discord** (optional, off until `DISCORD_CLIENT_SECRET` is set): OAuth2 with a state value and PKCE, scopes `identify guilds`. Discord's access token is used once to read who you are and which servers you manage, then dropped. The session is a random value in a signed HttpOnly, SameSite=Lax (Secure on https) cookie; the database keeps only its SHA-256, for 7 days. Opening a server asks Discord again (with the bot) whether you still have Manage Server or Administrator there. The session API takes JSON only and refuses another site's Origin.
 
 ```
 src/
   worker.js        routes: /interactions, /api/*, the website, the cron
   verify.js        Discord's Ed25519 signature check
-  interactions.js  /updates (every subcommand, menus, autocomplete)
-  commands.js      the command as registered with Discord
+  interactions.js  /updates (every subcommand, menus, buttons, autocomplete; who may use what)
+  commands.js      the command as registered with Discord (default_member_permissions = Manage Server)
+  auth.js          optional "Sign in with Discord" for the website
   checker.js       the cron: read, queue, send, clean up
   sources.js       each kind of source (Fortnite, VALORANT, Steam, RSS, Minecraft, Roblox, League)
   embeds.js        the messages
@@ -70,7 +97,7 @@ src/
   store.js         the database
   api.js           the website's API
   links.js         the signed website links
-public/            the website (HTML, CSS, JS; no outside scripts)
+public/            the website (HTML, CSS, JS; no outside scripts), icons/ and art/ (the games' pictures)
 migrations/        the D1 database
 scripts/           register.mjs, import-legacy.mjs, dev.mjs, check-site.mjs
 tests/             Node tests (a fake D1 on node:sqlite, a pretend Discord, recorded game responses)
@@ -87,6 +114,9 @@ You need Node 22.13 or newer and a Cloudflare account. Nothing below puts a secr
 4. **Deploy**: `npx wrangler deploy`. Note the address (`https://game-update-bot.<you>.workers.dev`).
 5. **Commands and endpoint**: create a git-ignored `SECRETS.txt` next to this README with two lines, `DISCORD_TOKEN=...` and `APP_ID=...`, then run `node scripts/register.mjs https://game-update-bot.<you>.workers.dev`. It registers `/updates` and sets the Interactions Endpoint URL (Discord checks the signature right away).
 6. Open the address: the **Add to Discord** button is ready.
+7. Optional, **Sign in with Discord** on the website: Developer Portal → your application → **OAuth2** → **Redirects** → add `https://<your site>/auth/callback` (for PatchPing: `https://patchping.pages.dev/auth/callback`) and save; on the same page, **Client Secret** → **Reset Secret** → copy it, then `npx wrangler secret put DISCORD_CLIENT_SECRET` and paste it. Apply the new table first: `npx wrangler d1 migrations apply game-update-bot --remote`. Without the secret the sign-in button stays hidden and `/updates web` is the way in.
+
+After changing the command (new options, who sees it), run `node scripts/register.mjs` again: Discord keeps the old version until then.
 
 Local copy, with a pretend Discord and recorded game data (nothing is sent anywhere): `npm run dev`, then open the dashboard link it prints.
 
