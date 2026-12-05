@@ -46,9 +46,9 @@ function describe(row) {
 
 // every game a server can turn on: the catalogue + the ones it added. → [{ id, name, group: 'cat' | 'own', enabled, channel, role, ... }]
 export async function serverGames(env, gid) {
-  const subs = (await env.DB.prepare('SELECT s.source_id, s.enabled, s.channel_id, s.role_id, o.name, o.kind, o.config, o.last_change, o.last_error, o.fails FROM subs s LEFT JOIN sources o ON o.id = s.source_id WHERE s.guild_id = ?1').bind(gid).all()).results || [];
+  const subs = (await env.DB.prepare('SELECT s.source_id, s.enabled, s.channel_id, s.role_id, s.emoji, s.on_panel, o.name, o.kind, o.config, o.last_change, o.last_error, o.fails FROM subs s LEFT JOIN sources o ON o.id = s.source_id WHERE s.guild_id = ?1').bind(gid).all()).results || [];
   const by = new Map(subs.map((r) => [r.source_id, r]));
-  const sub = (r) => ({ enabled: !!r?.enabled, channel: r?.channel_id || null, role: r?.role_id || null, lastChange: r?.last_change || null, problem: r && r.fails >= 3 ? r.last_error : null });
+  const sub = (r) => ({ enabled: !!r?.enabled, channel: r?.channel_id || null, role: r?.role_id || null, emoji: r?.emoji || null, onPanel: r ? r.on_panel !== 0 : true, lastChange: r?.last_change || null, problem: r && r.fails >= 3 ? r.last_error : null });
   const out = CATALOG.map((g) => view(g, { group: 'cat', ...sub(by.get(g.id)) }));
   for (const r of subs) if (!BY_ID.has(r.source_id) && r.name) out.push(ownView(r, sub(r)));
   return out;

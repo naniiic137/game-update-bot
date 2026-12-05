@@ -16,10 +16,11 @@ const r = await fetch(`https://discord.com/api/v10/applications/${s.APP_ID}/comm
 const out = await r.json().catch(() => ({}));
 console.log('commands:', r.status, Array.isArray(out) ? out.map((c) => '/' + c.name).join(' ') : '');
 // 05/12: /updates is hidden in servers for members without Manage Server (default_member_permissions), and
-// /updates test has game, ping and where:dm. Discord echoes what it saved: show it, so a mismatch is seen right away.
+// /updates test has game, ping and where:dm. 05/12: /updates panel + picks, and /games for everyone (no default_member_permissions).
+// Discord echoes what it saved: show it, so a mismatch is seen right away.
 if (Array.isArray(out)) for (const c of out) {
   const test = (c.options || []).find((o) => o.name === 'test');
-  console.log(`  /${c.name}: default_member_permissions=${c.default_member_permissions ?? 'none'} (want ${COMMANDS.find((x) => x.name === c.name)?.default_member_permissions ?? 'none'}), contexts=${JSON.stringify(c.contexts)}, test options: ${(test?.options || []).map((o) => o.name).join(', ')}`);
+  console.log(`  /${c.name}: default_member_permissions=${c.default_member_permissions ?? 'none'} (want ${COMMANDS.find((x) => x.name === c.name)?.default_member_permissions ?? 'none'}), contexts=${JSON.stringify(c.contexts)}, subcommands: ${(c.options || []).map((o) => o.name).join(', ') || 'none'}${test ? `, test options: ${(test.options || []).map((o) => o.name).join(', ')}` : ''}`);
 }
 if (!r.ok) { console.log('Discord refused:', out.message || '', JSON.stringify(out.errors || {}).slice(0, 2000)); process.exitCode = 1; }
 if (base) {

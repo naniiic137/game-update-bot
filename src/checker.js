@@ -93,8 +93,8 @@ export async function checkSources(env, now, net, sum) {
 // ---- 3: send what is queued, within the budget and the per-server limits
 export async function deliver(env, now, dc, budget, sum) {
   if (budget <= 0) return;
-  const due = (await env.DB.prepare(`SELECT d.*, u.embed, u.source_id, m.dm_channel_id, g.fail_streak, g.removed_at FROM deliveries d JOIN updates u ON u.id = d.update_id
-    LEFT JOIN dm_users m ON d.kind = 'dm' AND m.user_id = d.target LEFT JOIN guilds g ON g.id = d.guild_id
+  const due = (await env.DB.prepare(`SELECT d.*, u.embed, u.source_id, m.dm_channel_id, g.fail_streak, g.removed_at, CASE WHEN p.ping_all = 1 THEN p.all_role_id END AS all_role FROM deliveries d JOIN updates u ON u.id = d.update_id
+    LEFT JOIN dm_users m ON d.kind = 'dm' AND m.user_id = d.target LEFT JOIN guilds g ON g.id = d.guild_id LEFT JOIN panels p ON d.kind = 'channel' AND p.guild_id = d.guild_id
     WHERE d.status = 'queued' AND d.next_at <= ?1 ORDER BY d.id LIMIT ?2`).bind(now, RUN.deliveriesMax).all()).results || [];
   if (!due.length) return;
   const hour = new Map(((await env.DB.prepare("SELECT COALESCE(guild_id, 'u:' || target) AS k, COUNT(*) AS n FROM deliveries WHERE status = 'sent' AND sent_at > ?1 GROUP BY k").bind(now - HOUR).all()).results || []).map((r) => [r.k, r.n]));
@@ -124,7 +124,9 @@ export async function deliver(env, now, dc, budget, sum) {
       st.push(env.DB.prepare('INSERT INTO dm_users (user_id, dm_channel_id, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (user_id) DO UPDATE SET dm_channel_id = ?2').bind(d.target, channel, now));
     }
     const embed = parse(d.embed, {});
-    const body = d.role_id ? { content: `<@&${d.role_id}>`, embeds: [embed], allowed_mentions: { roles: [d.role_id] } } : { embeds: [embed], allowed_mentions: { parse: [] } };
+    // the game's role, and the game picker's All role (05/12: when 'ping All' is on for the server)
+    const roles = [...new Set([d.role_id, d.kind === 'channel' ? d.all_role : null].filter(Boolean))];
+    const body = roles.length ? { content: roles.map((r) => `<@&${r}>`).join(' '), embeds: [embed], allowed_mentions: { roles } } : { embeds: [embed], allowed_mentions: { parse: [] } };
     const r = await dc('POST', `/channels/${channel}/messages`, body);
     perGuild.set(gk, pg + 1); perTarget.set(tk, (perTarget.get(tk) || 0) + 1);
     if (r.ok) {
@@ -188,6 +190,8 @@ export async function purge(env, now) {
     env.DB.prepare('DELETE FROM updates WHERE created_at < ?1 AND id NOT IN (SELECT update_id FROM deliveries)').bind(now - 90 * DAY),
     env.DB.prepare('DELETE FROM failures WHERE at < ?1').bind(now - 30 * DAY),
     env.DB.prepare('DELETE FROM subs WHERE guild_id IN (SELECT id FROM guilds WHERE removed_at IS NOT NULL AND removed_at < ?1)').bind(now - 30 * DAY),
+    env.DB.prepare('DELETE FROM panel_picks WHERE guild_id IN (SELECT id FROM guilds WHERE removed_at IS NOT NULL AND removed_at < ?1)').bind(now - 30 * DAY),
+    env.DB.prepare('DELETE FROM panels WHERE guild_id IN (SELECT id FROM guilds WHERE removed_at IS NOT NULL AND removed_at < ?1)').bind(now - 30 * DAY),
     env.DB.prepare('DELETE FROM guilds WHERE removed_at IS NOT NULL AND removed_at < ?1').bind(now - 30 * DAY),
     env.DB.prepare('DELETE FROM cooldowns WHERE until < ?1').bind(now),
     env.DB.prepare('DELETE FROM web_sessions WHERE expires_at < ?1').bind(now),

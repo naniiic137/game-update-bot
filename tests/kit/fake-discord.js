@@ -8,18 +8,21 @@ export const CH1 = '700000000000000002', CH2 = '700000000000000003', CH3 = '7000
 export const CH_G2 = '710000000000000001';
 export const ROLE = '600000000000000001', ROLE_QUIET = '600000000000000002', ROLE_MODS = '600000000000000005';
 export const G_NOBOT = '100000000000000009'; // a server the person manages, without PatchPing
+export const BOT_ROLE = '600000000000000009'; // PatchPing's own role (its invite permissions)
+// @everyone as Discord makes it: view, send, embed, react, history, threads
+export const EVERYONE_PERMS = String(1024n | 2048n | 16384n | 64n | 65536n | (1n << 35n) | (1n << 36n) | (1n << 38n));
 
 export function fakeDiscord() {
   const s = {
     guilds: {
       [G]: { id: G, name: 'Friends & Co', channels: [{ id: CH1, name: 'game-updates', type: 0, position: 1 }, { id: CH2, name: 'general', type: 0, position: 0 }, { id: CH3, name: 'announcements', type: 5, position: 2 }, { id: VOICE, name: 'Voice', type: 2, position: 3 }],
-        roles: [{ id: G, name: '@everyone', position: 0, mentionable: false, permissions: '1024' }, { id: ROLE, name: 'Fortnite fans', position: 2, color: 0x00bfff, mentionable: true, permissions: '0' }, { id: ROLE_QUIET, name: 'Quiet', position: 1, mentionable: false, permissions: '0' }, { id: ROLE_MODS, name: 'Mods', position: 4, mentionable: false, permissions: '32' }, { id: '600000000000000009', name: 'PatchPing', position: 3, managed: true }] },
-      [G2]: { id: G2, name: 'Second server', channels: [{ id: CH_G2, name: 'news', type: 0, position: 0 }], roles: [{ id: G2, name: '@everyone', position: 0 }] },
+        roles: [{ id: G, name: '@everyone', position: 0, mentionable: false, permissions: EVERYONE_PERMS }, { id: ROLE, name: 'Fortnite fans', position: 2, color: 0x00bfff, mentionable: true, permissions: '0' }, { id: ROLE_QUIET, name: 'Quiet', position: 1, mentionable: false, permissions: '0' }, { id: ROLE_MODS, name: 'Mods', position: 4, mentionable: false, permissions: '32' }, { id: BOT_ROLE, name: 'PatchPing', position: 3, managed: true, permissions: '268528720' }] },
+      [G2]: { id: G2, name: 'Second server', channels: [{ id: CH_G2, name: 'news', type: 0, position: 0 }], roles: [{ id: G2, name: '@everyone', position: 0, permissions: EVERYONE_PERMS }] },
     },
     users: { [OWNER]: { id: OWNER, username: 'owner', global_name: 'Owner', avatar: 'a1b2c3d4e5f60718293a4b5c6d7e8f90' }, [MEMBER]: { id: MEMBER, username: 'member' }, [FRIEND]: { id: FRIEND, username: 'friend' } },
     // who is in which server (GET /guilds/:id/members/:user), the servers' owners
     owners: { [G]: OWNER, [G2]: FRIEND },
-    members: { [G]: { [OWNER]: [], [MEMBER]: [], [FRIEND]: [ROLE_MODS] }, [G2]: { [FRIEND]: [], [OWNER]: [] } },
+    members: { [G]: { [OWNER]: [], [MEMBER]: [], [FRIEND]: [ROLE_MODS], [APP]: [BOT_ROLE] }, [G2]: { [FRIEND]: [], [OWNER]: [], [APP]: [] } },
     // "Sign in with Discord": a code Discord would give → the person; the servers each person sees (GET /users/@me/guilds)
     oauthCodes: {}, oauth: { tokens: 0, lastBody: null },
     userGuilds: {
@@ -30,11 +33,83 @@ export function fakeDiscord() {
       [MEMBER]: [{ id: G, name: 'Friends & Co', icon: null, owner: false, permissions: '1024' }],
     },
     messages: [], edits: [], calls: [],
+    reactions: new Map(), // message → [{ key, emoji, users: Set }] in the order they were first added
+    reactionLog: [], // every reaction call: { method, channel, message, key, user, at }
+    emojis: {}, // server → its own emojis
+    noPerms: new Set(), // 'roles' | 'channels' | 'reactions' | 'giveRoles': refused with 50013
+    clock: () => Date.now(),
     gone: new Set(), refuse: new Map(), kicked: new Set(), closedDms: new Set(), limits: [], down: false,
   };
   const channelGuild = (id) => Object.values(s.guilds).find((g) => g.channels.some((c) => c.id === id))?.id || null;
   let n = 900000000000000000n;
   const res = (status, j, headers = {}) => new Response(j === null ? null : JSON.stringify(j), { status, headers: { 'content-type': 'application/json', ...headers } });
+  // ---- the game picker's routes (05/12): roles, channels, reactions, editing and reading messages, the gateway
+  const refused = () => res(403, { message: 'Missing Permissions', code: 50013 });
+  const keyOf = (e) => (e.id ? e.id : e.name.replace(/\uFE0F/g, ''));
+  const emojiFrom = (seg) => { const t = decodeURIComponent(seg); const x = /^(?:a:)?([\w]+):(\d+)$/.exec(t); return x ? { id: x[2], name: x[1] } : { id: null, name: t }; };
+  const msgOf = (ch, id) => s.messages.find((x) => x.id === id && x.channel === ch && !x.deleted);
+  s.reactionsOf = (msg) => (s.reactions.get(msg) || []).filter((r) => r.users.size).map((r) => ({ emoji: r.emoji, users: [...r.users] }));
+  s.react = (msg, emoji, user) => { // a member reacting (the tests' side of a gateway event)
+    const list = s.reactions.get(msg) || []; s.reactions.set(msg, list);
+    let r = list.find((x) => x.key === keyOf(emoji)); if (!r) { r = { key: keyOf(emoji), emoji: { id: emoji.id || null, name: emoji.name }, users: new Set() }; list.push(r); }
+    r.users.add(user);
+  };
+  async function extra(method, path, body) {
+    let m;
+    if (path === '/gateway/bot' && method === 'GET') return res(200, { url: 'wss://gateway.discord.gg', shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 } });
+    if ((m = path.match(/^\/guilds\/(\d+)\/members\/(\d+)\/roles\/(\d+)$/)) && (method === 'PUT' || method === 'DELETE')) {
+      const [, g, u, r] = m;
+      if (s.noPerms.has('giveRoles') || s.noPerms.has('roles')) return refused();
+      if (!s.guilds[g]?.roles.some((x) => x.id === r)) return res(404, { message: 'Unknown Role', code: 10011 });
+      const mine = s.members[g]?.[u];
+      if (!mine) return res(404, { message: 'Unknown Member', code: 10007 });
+      if (method === 'PUT' && !mine.includes(r)) mine.push(r);
+      if (method === 'DELETE' && mine.includes(r)) mine.splice(mine.indexOf(r), 1);
+      return new Response(null, { status: 204 });
+    }
+    if ((m = path.match(/^\/guilds\/(\d+)\/roles$/)) && method === 'POST') {
+      if (s.noPerms.has('roles')) return refused();
+      const role = { id: String(++n), name: body.name, color: body.color || 0, mentionable: !!body.mentionable, hoist: !!body.hoist, permissions: body.permissions || '0', position: 1, managed: false };
+      s.guilds[m[1]].roles.push(role);
+      return res(200, role);
+    }
+    if ((m = path.match(/^\/guilds\/(\d+)\/channels$/)) && method === 'POST') {
+      if (s.noPerms.has('channels')) return refused();
+      const c = { id: String(++n), name: body.name, type: body.type, topic: body.topic || null, parent_id: body.parent_id || null, permission_overwrites: body.permission_overwrites || [], position: 9 };
+      s.guilds[m[1]].channels.push(c);
+      return res(200, c);
+    }
+    if ((m = path.match(/^\/guilds\/(\d+)\/emojis$/)) && method === 'GET') return res(200, s.emojis[m[1]] || []);
+    if ((m = path.match(/^\/channels\/(\d+)$/)) && method === 'GET') {
+      const g = channelGuild(m[1]);
+      const c = g && !s.gone.has(m[1]) ? s.guilds[g].channels.find((x) => x.id === m[1]) : null;
+      return c ? res(200, { ...c, guild_id: g }) : res(404, { message: 'Unknown Channel', code: 10003 });
+    }
+    if ((m = path.match(/^\/channels\/(\d+)\/messages\/(\d+)$/))) {
+      const msg = msgOf(m[1], m[2]);
+      if (!msg) return res(404, { message: 'Unknown Message', code: 10008 });
+      if (method === 'GET') return res(200, { ...msg, reactions: s.reactionsOf(m[2]).map((r) => ({ emoji: r.emoji, count: r.users.length, me: r.users.includes(APP) })) });
+      if (method === 'PATCH') { Object.assign(msg, body, { edited: (msg.edited || 0) + 1 }); return res(200, msg); }
+      if (method === 'DELETE') { msg.deleted = true; return new Response(null, { status: 204 }); }
+    }
+    if ((m = path.match(/^\/channels\/(\d+)\/messages\/(\d+)\/reactions\/([^/]+)(?:\/(@me|\d+))?$/))) {
+      const [, ch, id, seg, who] = m;
+      const lim = s.limits.findIndex((x) => x.kind === 'reaction' && (!x.channel || x.channel === ch));
+      s.reactionLog.push({ method, channel: ch, message: id, key: keyOf(emojiFrom(seg)), user: who === '@me' ? APP : who || '*', at: s.clock(), limited: lim >= 0 });
+      if (lim >= 0) { const l = s.limits.splice(lim, 1)[0]; return res(429, { message: 'You are being rate limited.', retry_after: l.retry_after, global: false }); }
+      if (!msgOf(ch, id)) return res(404, { message: 'Unknown Message', code: 10008 });
+      const e = emojiFrom(seg), list = s.reactions.get(id) || [];
+      const r = list.find((x) => x.key === keyOf(e));
+      if (method === 'PUT' && who === '@me') { s.react(id, e, APP); return new Response(null, { status: 204 }); }
+      if (method === 'DELETE') {
+        if (who !== '@me' && s.noPerms.has('reactions')) return refused();
+        if (!who) { if (r) r.users.clear(); return new Response(null, { status: 204 }); }
+        r?.users.delete(who === '@me' ? APP : who);
+        return new Response(null, { status: 204 });
+      }
+    }
+    return null;
+  }
   s.handle = async (method, path, body, headers = new Headers()) => {
     s.calls.push({ method, path, body });
     if (s.down) return res(503, { message: 'Service unavailable' });
@@ -59,7 +134,7 @@ export function fakeDiscord() {
     }
     if ((m = path.match(/^\/channels\/(\d+)\/messages$/)) && method === 'POST') {
       const ch = m[1];
-      const lim = s.limits.findIndex((x) => !x.channel || x.channel === ch);
+      const lim = s.limits.findIndex((x) => !x.kind && (!x.channel || x.channel === ch));
       if (lim >= 0) { const l = s.limits.splice(lim, 1)[0]; return res(429, { message: 'You are being rate limited.', retry_after: l.retry_after, global: !!l.global }); }
       if (s.gone.has(ch)) return res(404, { message: 'Unknown Channel', code: 10003 });
       if (ch.startsWith('8') && s.closedDms.has(s.dmUser[ch])) return res(403, { message: 'Cannot send messages to this user', code: 50007 });
@@ -87,6 +162,8 @@ export function fakeDiscord() {
       s.edits.push({ token: m[2], ...body });
       return res(200, { id: String(++n), ...body });
     }
+    const more = await extra(method, path, body);
+    if (more) return more;
     if ((m = path.match(/^\/users\/(\d+)$/)) && method === 'GET') return s.users[m[1]] ? res(200, s.users[m[1]]) : res(404, { message: 'Unknown User', code: 10013 });
     return res(404, { message: 'Not found (pretend Discord)', code: 0 });
   };

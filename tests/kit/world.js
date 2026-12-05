@@ -7,6 +7,7 @@ import { forgetMeta } from '../../src/api.js';
 import { FakeD1 } from './fake-d1.js';
 import { fakeDiscord, APP, G, OWNER, CH1 } from './fake-discord.js';
 import { fakeNet } from './fake-net.js';
+import { Gateway } from '../../src/gateway.js';
 
 export * from './fake-discord.js';
 export const SITE = 'https://gub.example';
@@ -30,15 +31,20 @@ export async function world({ assets = null, signIn = false } = {}) {
   };
   forgetMeta();
   const env = { DB: db, DISCORD_TOKEN: 'pretend-token', DISCORD_PUBLIC_KEY: publicKey, APP_ID: APP, LINK_SECRET: 'pretend-link-secret-for-tests-only-0123456789', SITE_URL: SITE, ...(assets ? { ASSETS: assets } : {}), ...(signIn ? { DISCORD_CLIENT_SECRET: 'pretend-client-secret' } : {}) };
+  // the gateway listener (one Durable Object): a real Gateway with pretend storage and no socket until a test opens one
+  const storage = { data: new Map(), alarm: null, async get(k) { return structuredClone(this.data.get(k)); }, async put(k, v) { this.data.set(k, structuredClone(v)); }, async setAlarm(t) { this.alarm = t; }, async deleteAlarm() { this.alarm = null; }, async getAlarm() { return this.alarm; } };
+  const gateway = new Gateway({ storage }, env);
+  gateway.q.gap = 0; gateway.q.sleep = async () => {};
+  env.GATEWAY = { idFromName: (n) => n, get: () => ({ fetch: (u, init) => gateway.fetch(new Request(u, init)) }) };
   const waits = [];
   const ctx = { waitUntil: (p) => { waits.push(p); } };
   const settle = async () => { while (waits.length) await waits.shift(); };
   let tok = 0;
 
   // an interaction as Discord sends it
-  const payload = ({ type = 2, sub, options = [], guild = G, user = OWNER, perms = MANAGE, channel = CH1, channelType = 0, resolved, custom_id, values, installed = true, appPerms = '19456', message } = {}) => ({
+  const payload = ({ type = 2, sub, options = [], guild = G, user = OWNER, perms = MANAGE, channel = CH1, channelType = 0, resolved, custom_id, values, installed = true, appPerms = '268528720', message, roles = [] } = {}) => ({
     id: String(++tok), application_id: APP, type, token: 'itok' + tok, version: 1,
-    ...(guild ? { guild_id: guild, member: { user: { id: user, username: 'u' + user.slice(-2) }, permissions: String(perms) } } : { user: { id: user, username: 'u' + user.slice(-2) } }),
+    ...(guild ? { guild_id: guild, member: { user: { id: user, username: 'u' + user.slice(-2) }, permissions: String(perms), roles } } : { user: { id: user, username: 'u' + user.slice(-2) } }),
     channel_id: channel, channel: { id: channel, type: guild ? channelType : 1 }, app_permissions: appPerms,
     authorizing_integration_owners: guild && installed ? { 0: guild } : { 1: user },
     ...(message ? { message } : {}),
@@ -69,7 +75,7 @@ export async function world({ assets = null, signIn = false } = {}) {
   const cron = (now, opts = {}) => runCron(env, now, { purge: false, wait: async () => {}, ...opts });
   const rows = (sql, ...a) => db.rows(sql, ...a);
 
-  return { env, db, discord, net, ctx, settle, payload, post, cmd, select, auto, api, link, cron, rows, lastEdit, publicKey, keys };
+  return { env, db, discord, net, gateway, storage, ctx, settle, payload, post, cmd, select, auto, api, link, cron, rows, lastEdit, publicKey, keys };
 }
 
 // a server set up like the owner's today: channel CH1, the 4 built-in games on

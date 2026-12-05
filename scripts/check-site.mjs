@@ -92,13 +92,14 @@ try {
         images += img.total;
         for (const b of img.broken) problems.push(`${tag}: a picture did not load: ${b}`);
         const m = await evaluate(`({ sw: document.documentElement.scrollWidth, w: innerWidth, bg: getComputedStyle(document.body).backgroundColor, title: document.title, switches: document.querySelectorAll('[role=switch]').length, checkboxes: document.querySelectorAll('input[type=checkbox]').length, url: location.href,
-          cardIcons: document.querySelectorAll('.gcard img.gi').length, cardArt: document.querySelectorAll('.gcard .art img').length, cards: document.querySelectorAll('.gcard').length, servers: document.querySelectorAll('.server').length,
+          cardIcons: document.querySelectorAll('.gcard img.gi').length, picker: !!document.querySelector('#picker .pv .embed'), pickRows: document.querySelectorAll('#picker .pick-row').length, pickerSwitches: document.querySelectorAll('#picker [role=switch]').length, cardArt: document.querySelectorAll('.gcard .art img').length, cards: document.querySelectorAll('.gcard').length, servers: document.querySelectorAll('.server').length,
           gutter: Math.min(...[...document.querySelectorAll('main h1, main h2, main p, main .btn')].filter((e) => e.offsetParent).map((e) => e.getBoundingClientRect().left)) })`);
         if (m.sw > m.w) problems.push(`${tag}: scrolls sideways (${m.sw} > ${m.w})`);
         if (m.gutter < 12) problems.push(`${tag}: text touches the edge of the screen (${m.gutter}px from it)`);
         if (/#t=/.test(m.url)) problems.push(`${tag}: the link token stays in the address bar`);
         (bgs[`${name}-${width}`] ||= {})[scheme] = m.bg;
         if ((name === 'manage' || name === 'me') && m.switches < 20) problems.push(`${tag}: only ${m.switches} switches`);
+        if (name === 'manage' && !(m.picker && m.pickRows >= 4 && m.pickerSwitches >= 7)) problems.push(`${tag}: the game picker section: preview ${m.picker}, ${m.pickRows} game rows, ${m.pickerSwitches} switches`);
         if (name === 'games' && !(m.cards === 25 && m.cardIcons === 25 && m.cardArt === 25)) problems.push(`${tag}: ${m.cards} games, ${m.cardIcons} icons, ${m.cardArt} artworks (want 25 each)`);
         if (name === 'servers' && m.servers < 2) problems.push(`${tag}: only ${m.servers} servers listed`);
         if (m.checkboxes) problems.push(`${tag}: plain checkboxes on the page`);
@@ -129,6 +130,18 @@ try {
       })()`);
       if (!(flip.before === 'false' && flip.after === 'true' && flip.saved === true && flip.on)) problems.push('dashboard switch: ' + JSON.stringify(flip));
       console.log(`dashboard switch: ${flip.before} -> ${flip.after}, saved ${flip.saved}`);
+      // the game picker's Lock switch really saves (and the section redraws with it on)
+      const lock = await evaluate(`(async () => {
+        const sw = document.querySelector('#picker .opt-row [role=switch]'); const before = sw.getAttribute('aria-checked'); sw.click();
+        for (let n = 0; n < 60; n++) { await new Promise((r) => setTimeout(r, 50)); const now = document.querySelector('#picker .opt-row [role=switch]'); if (now !== sw && now.getAttribute('aria-checked') === 'true') break; }
+        const t = sessionStorage.getItem('gub-manage');
+        const saved = (await (await fetch('/api/manage', { headers: { authorization: 'Bearer ' + t } })).json()).picker.lock;
+        return { before, after: document.querySelector('#picker .opt-row [role=switch]').getAttribute('aria-checked'), saved, preview: /You pick once/.test(document.querySelector('#picker .pv').textContent) };
+      })()`);
+      if (!(lock.before === 'false' && lock.after === 'true' && lock.saved === true && lock.preview)) problems.push('picker lock switch: ' + JSON.stringify(lock));
+      console.log(`picker lock: ${lock.before} -> ${lock.after}, saved ${lock.saved}, preview ${lock.preview}`);
+      await sleep(200);
+      await shot('manage-390-light-picker-locked', false);
     }
     const sheet = await evaluate(`(async () => {
       document.querySelector('.tile[data-game="${game}"] .tile-main').click();

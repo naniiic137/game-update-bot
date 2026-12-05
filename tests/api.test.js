@@ -10,12 +10,12 @@ async function ready() {
 const post = (w, t, path, body) => w.api('/api/manage' + path, { token: t, method: 'POST', body });
 
 describe('/api/public', () => {
-  test('invite links (bot + commands, 19456 / 150528), the user install link, the catalogue', async () => {
+  test('invite links (bot + commands, 268528720 / 268659792: the game picker needs Manage Roles, Manage Channels, Add Reactions, Manage Messages, Read Message History), the user install link, the catalogue', async () => {
     const w = await world();
     const r = await w.api('/api/public');
     assert.equal(r.status, 200);
-    assert.equal(r.json.invite, `https://discord.com/oauth2/authorize?client_id=${APP}&scope=bot+applications.commands&permissions=19456&integration_type=0`);
-    assert.match(r.json.invitePings, /permissions=150528/);
+    assert.equal(r.json.invite, `https://discord.com/oauth2/authorize?client_id=${APP}&scope=bot+applications.commands&permissions=268528720&integration_type=0`);
+    assert.match(r.json.invitePings, /permissions=268659792/);
     assert.match(r.json.userInstall, /integration_type=1&scope=applications\.commands$/);
     assert.equal(r.json.catalog.length, 25);
     assert.deepEqual(r.json.catalog.filter((g) => g.builtin).map((g) => g.id), ['fortnite', 'valorant', 'cs2', 'deadlock']);

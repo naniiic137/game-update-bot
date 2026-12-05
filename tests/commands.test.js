@@ -2,7 +2,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { world, ownerServer, G, G2, OWNER, MEMBER, CH1, CH2, CH3, VOICE, ROLE, ROLE_QUIET, MANAGE, NOTHING, ADMIN } from './kit/world.js';
-import { COMMAND } from '../src/commands.js';
+import { COMMAND, COMMANDS } from '../src/commands.js';
 
 const EPH = 64;
 const opt = (name, value, type = 3) => ({ type, name, value });
@@ -11,9 +11,17 @@ const isEphemeral = (r) => r.json.type === 5 ? (r.json.data.flags & EPH) === EPH
 const content = (w, r) => (r.json.type === 5 ? w.lastEdit().content : r.json.data.content);
 
 describe('the command definition', () => {
-  test('one /updates command with the ten subcommands, usable in servers and DMs', () => {
+  test('one /updates command with its twelve subcommands, usable in servers and DMs; /games for everyone', () => {
     assert.equal(COMMAND.name, 'updates');
-    assert.deepEqual(COMMAND.options.map((o) => o.name), ['setup', 'games', 'add', 'channel', 'ping', 'test', 'list', 'web', 'dm', 'help']);
+    assert.deepEqual(COMMAND.options.map((o) => o.name), ['setup', 'games', 'add', 'channel', 'ping', 'test', 'panel', 'picks', 'list', 'web', 'dm', 'help']);
+    assert.deepEqual(COMMANDS.map((c) => c.name), ['updates', 'games']);
+    const games = COMMANDS[1];
+    assert.equal(games.default_member_permissions, undefined, '/games: every member sees it');
+    assert.deepEqual(games.contexts, [0, 1, 2]);
+    assert.ok(games.description.length <= 100);
+    assert.deepEqual(COMMAND.options.find((s) => s.name === 'panel').options.map((o) => o.name), ['channel', 'lock', 'dm', 'ping_all', 'staff']);
+    assert.deepEqual(COMMAND.options.find((s) => s.name === 'setup').options.map((o) => o.name), ['channel', 'create', 'category']);
+    assert.deepEqual(COMMAND.options.find((s) => s.name === 'ping').options.map((o) => o.name), ['game', 'role', 'make']);
     assert.deepEqual(COMMAND.contexts, [0, 1, 2]);
     assert.deepEqual(COMMAND.integration_types, [0, 1]);
     assert.equal(COMMAND.default_member_permissions, '32', '05/12: hidden in servers for members without Manage Server');

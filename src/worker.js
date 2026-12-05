@@ -3,13 +3,17 @@
 //   /api/*               the website's API, src/api.js
 //   /auth/*              optional "Sign in with Discord" (src/auth.js; off until DISCORD_CLIENT_SECRET is set)
 //   anything else        the website's files (public/, Workers static assets)
-//   cron                 src/checker.js (reads the games, queues and sends the updates)
+//   cron                 src/checker.js (reads the games, queues and sends the updates), and a poke for the listener
+//   Gateway              the Durable Object holding the Discord gateway connection (reactions on the game picker), src/gateway.js
 import { verifyDiscord } from './verify.js';
 import { handleInteraction } from './interactions.js';
 import { handleApi } from './api.js';
 import { runCron } from './checker.js';
 import { handleAuth } from './auth.js';
 import { json } from './util.js';
+import { Gateway, gatewayStatus } from './gateway.js';
+
+export { Gateway };
 
 export default {
   async fetch(request, env, ctx) {
@@ -32,11 +36,12 @@ export default {
     if (url.pathname.startsWith('/auth/')) {
       try { return await handleAuth(request, env, url); } catch (e) { console.error('auth failed:', e?.stack || e); return Response.redirect(new URL('/servers?signin=failed', url).href, 302); }
     }
-    if (url.pathname === '/health') return json({ ok: true });
+    if (url.pathname === '/health') return json({ ok: true, listener: await gatewayStatus(env) });
     if (env.ASSETS) return env.ASSETS.fetch(request);
     return new Response('Not found', { status: 404 });
   },
   async scheduled(event, env, ctx) {
+    ctx.waitUntil(gatewayStatus(env, { poke: true }).catch((e) => console.error('listener poke', e?.message || e))); // the gateway listener comes back if it died
     ctx.waitUntil(runCron(env, event.scheduledTime || Date.now()).then((s) => console.log('cron:', JSON.stringify({ checked: s.checked.length, events: s.events.length, sent: s.sent, failed: s.failed, deferred: s.deferred, reads: s.reads, discord: s.discordCalls }))));
   },
 };

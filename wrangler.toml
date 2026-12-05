@@ -22,7 +22,18 @@ database_name = "game-update-bot"
 database_id = "b58c27e9-fda7-4909-bc49-31a7feb4cb81"
 migrations_dir = "migrations"
 
-# every 5 minutes: read the games that are due (each one every 15 minutes) and send what is queued
+# The gateway listener (src/gateway.js): ONE always-on Durable Object (idFromName('gateway')) connected to Discord's
+# gateway, for the reactions on the game picker. SQLite-backed (the only kind on the free plan). Its heartbeats run on
+# the object's alarm; the cron below pokes it every 5 minutes in case it died.
+[[durable_objects.bindings]]
+name = "GATEWAY"
+class_name = "Gateway"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Gateway"]
+
+# every 5 minutes: read the games that are due (each one every 15 minutes) and send what is queued; poke the listener
 [triggers]
 crons = ["*/5 * * * *"]
 

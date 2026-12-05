@@ -2,15 +2,18 @@
 
 **Website and invite: https://patchping.pages.dev**
 
-A Discord bot that posts a message when a game gets an update, in **any server** that adds it, in **any channel** you pick. Fortnite, VALORANT, CS2 and Deadlock are built in, 21 more popular games are ready to switch on, and you can add **any Steam game** or **any RSS / Atom feed** yourself. Every message shows the game's real icon. A website dashboard lets server admins switch games on and off, and anyone can get updates in their **DMs**.
+A Discord bot that posts a message when a game gets an update, in **any server** that adds it, in **any channel** you pick. Fortnite, VALORANT, CS2 and Deadlock are built in, 21 more popular games are ready to switch on, and you can add **any Steam game** or **any RSS / Atom feed** yourself. Every message shows the game's real icon. A website dashboard lets server admins switch games on and off, a **game picker** lets members react to get pinged only for the games they play (or use `/games`), and anyone can get updates in their **DMs**.
 
-It runs on Cloudflare Workers + D1 on the free plan: no server to keep running, no npm dependencies.
+It runs on Cloudflare Workers + D1 + one Durable Object (the gateway listener, for the picker's reactions) on the free plan: no server to keep running, no npm dependencies.
 
 ## Add it to your server
 
-1. Open the bot's website and press **Add to Discord** (it asks for View Channels, Send Messages and Embed Links only; a second invite adds "Mention All Roles" for pinging roles that aren't mentionable).
-2. In the channel where updates should go: `/updates setup`.
+1. Open the bot's website and press **Add to Discord**. It asks for View Channels, Send Messages, Embed Links, and for the game picker Add Reactions, Read Message History, Manage Messages (tidying members' reactions), Manage Channels (making the update channel) and Manage Roles (making and giving the game roles): permissions integer `268528720`. A second invite adds "Mention All Roles" (`268659792`) for pinging roles that aren't mentionable.
+2. In the channel where updates should go: `/updates setup`. Or let PatchPing make one: `/updates setup create:True` (a #game-updates channel where members read and react but never type).
 3. Pick games: `/updates games` (a menu), or the dashboard: **Sign in with Discord** on the website → Your servers (when sign-in is turned on), or `/updates web` in your server → **Open the dashboard**.
+4. Optional, the game picker: `/updates panel` (it makes a role per game and an All role, then posts the picker).
+
+**Added PatchPing before 06/12/2026?** It needs the new permissions once: open the invite again (the **Re-invite PatchPing** button in `/updates panel`'s answer or on the dashboard, or the link in `/updates help`), pick your server, press **Authorize**. Discord updates PatchPing's own role; every setting stays. (Or switch them on by hand: Server Settings → Roles → PatchPing.) Whenever one is missing, PatchPing says which one, with that button.
 
 ## Who can use it
 
@@ -20,25 +23,45 @@ It runs on Cloudflare Workers + D1 on the free plan: no server to keep running, 
 - A server owner can change who sees it in **Server Settings → Integrations → PatchPing**. Even then, the bot itself checks Manage Server / Administrator on **every** command, select menu, button and autocomplete in a server, and answers anyone else (privately) that PatchPing is managed by the server's admins. A member pressing the menu of an admin's old message gets that answer; the message is never changed.
 - The website dashboard only opens with a link an admin got from `/updates web`, or after **Sign in with Discord** for a server where Discord says the person has Manage Server or Administrator right now (checked again each time a dashboard is opened).
 
-**In DMs with PatchPing, everyone** can use `/updates dm` (their own DM updates and the personal page), `/updates test where:dm` (a test DM) and `/updates help`. Members get the server's updates in its channels like everyone else.
+**Everyone, in a server: `/games`** (a separate command, visible to all members): their own picks, with the same roles and rules as the game picker's reactions. **The picker's staff role** (optional) may also use `/updates picks`, nothing else.
+
+**In DMs with PatchPing, everyone** can use `/games` (their DM games), `/updates dm` (their own DM updates and the personal page), `/updates test where:dm` (a test DM) and `/updates help`. Members get the server's updates in its channels like everyone else.
 
 ## Commands
 
-Everything is one command, `/updates`. Every answer is only visible to you.
+Two commands: `/updates` (admins) and `/games` (everyone). Every answer is only visible to you.
 
 | Command | Who | What it does |
 |---|---|---|
 | `/updates setup [channel]` | Admins | The channel for updates (this channel by default). The bot posts a short confirmation there, so you know it can. |
+| `/updates setup create:True [category:True]` | Admins | PatchPing makes a #game-updates channel (optionally in a new "Game updates" category) and uses it: @everyone may view, read the history and react, but not send messages, make threads or talk in threads; PatchPing may view, post, embed, react, read the history and manage messages. Asked twice, it keeps the one it made. |
 | `/updates games` | Admins | Turn games on or off with select menus. |
 | `/updates add steam:<name, app id or store link> [only] [name]` | Admins | Add any Steam game. Start typing to search the Steam store. `only`: patch notes and updates (default) or all official news. |
 | `/updates add feed:<link> [name] [filter]` | Admins | Add any RSS or Atom feed. `filter`: only posts whose title has that word. |
 | `/updates channel game [channel]` | Admins | A game's own channel (empty = back to the server channel). |
-| `/updates ping game [role]` | Admins | Mention a role when that game updates (empty = no ping). |
+| `/updates ping game [role] [make]` | Admins | Mention a role when that game updates (empty = no ping). `make:True` makes a role "<game> updates" and uses it (a role of that name already there is reused). `game:All games` sets the picker's All role. |
+| `/updates panel [channel] [lock] [dm] [ping_all] [staff]` | Admins | Saves the settings, then posts the game picker (or updates it where it is). Makes the missing game roles and the All role first, and the channel if there is none. `lock:on` members pick once; `dm:off` hides the 📩 reaction; `ping_all:off` update posts don't mention the All role; `staff` a role that may change members' picks. |
+| `/updates picks member` | Admins and the staff role | A member's picks, with a menu to change them (works when they are locked). |
 | `/updates test [game] [ping] [where]` | Admins; `where:dm` anyone in DMs | Send a test message (one every 30 seconds). `ping:True` really mentions that game's ping role (or says none is set, or that the role was deleted or can't be mentioned). `where:dm` sends a test DM, clearly labelled as a test, to the person who asks, and says why if Discord refuses (DMs closed). |
 | `/updates web [revoke]` | Admins | A private link to manage this server on the website (30 minutes, this server only). `revoke` cancels every older link. |
 | `/updates list` | Admins | What this server follows, where it goes, and recent problems. |
 | `/updates dm [game]` | Anyone in DMs; admins in servers | Your own DM updates: toggle one game, or get menus, a private page and a **Send me a test DM** button. |
 | `/updates help` | Anyone in DMs; admins in servers | A short guide. |
+| `/games` | Everyone | In a server: your own picks (a menu with every game on the picker and All games, and a **DM me my games** button). In DMs with PatchPing: your DM games (like `/updates dm`). |
+
+## The game picker
+
+A message (in the update channel by default) listing the games the server follows, each with its emoji and role. Members **react** to get that game's role (its updates mention it); removing the reaction takes the role back. Members can do the same with **`/games`**: both are the same picks (reacting changes what `/games` shows; `/games` removes their reactions that no longer match).
+
+- **All games** (⭐): the All role. Update posts mention it with the game's role (switch off: `ping_all:off`).
+- **Picking every game = All games**: the reaction (or `/games` choice) that completes the set swaps the member to All games: their game reactions and game roles go, the All role comes. Discord never lets a bot react for someone, so no ⭐ reaction appears for them; they simply have the All role. Picking a game while on All games switches them back to just that game.
+- **📩 DM me** (on by default): the games they pick also come to their DMs. PatchPing sends a short DM first: if their DMs are closed, the 📩 reaction is removed (nothing is posted in the channel; the reason is in the dashboard's problems), and `/games` says so plainly. Only the DM games the picker added are ever removed (games they follow with `/updates dm` stay).
+- **Lock** (off by default): each member has 10 minutes from their first pick, then their picks are final: a reaction they add is removed again, one they remove changes nothing (they keep the role), and `/games` answers "Your picks are locked by the server's staff. Ask a moderator to change them." Staff (Manage Server, Administrator, the owner, or the staff role) are not locked and change anyone's picks with `/updates picks` or on the dashboard. "DM me" stays each member's own choice.
+- **Emoji**: every catalogue game has a default (Fortnite 🦙, VALORANT 🎯, CS2 💣, Deadlock 🎩, ...), games a server added get a coloured shape; any of them can be changed on the dashboard to another emoji or one of the server's own emojis. A reaction that isn't on the picker is removed.
+- **20 reactions**: Discord allows 20 different reactions on a message, so the picker shows at most 18 games (19 without 📩). Hide games from it on the dashboard; the answer to `/updates panel` names the ones that don't fit.
+- **Dashboard** ("Game picker"): a preview, the switches (lock, DM me, ping All), the picker's channel and staff role, each game's emoji and "on the picker" switch, **Post / Update the picker**, **Make channel**, **Make roles**, a **+ New role** button per game, and **Member picks** (find a member by name or ID, change their picks).
+- **Rate limits**: Discord allows about one reaction call per 250 ms per channel: every reaction PatchPing adds or removes waits in one line per channel, and a 429 is waited out for as long as Discord says, then tried again.
+- **Roles PatchPing makes** have no permissions. They are mentionable by everyone when PatchPing can't mention every role itself (otherwise update posts couldn't ping them); with "Mention All Roles" they are not. PatchPing's own role must stay above the game roles to give them (it says so in the dashboard's problems otherwise).
 
 ## Games
 
@@ -80,6 +103,7 @@ Game names, logos, icons and artwork belong to their owners (Epic Games, Riot Ga
 - **Never twice.** One update per game and key, one delivery per update and place (both enforced by the database). The first read of a newly followed game only saves what is there; so does a read after more than 2 days without one. A post older than 7 days is never "new".
 - **Never a flood.** At most 3 messages per channel and 5 per server in one run, 20 per server an hour; the rest follow in the next runs. Discord's rate limits are respected (a short `retry_after` is waited out, a long one waits for the next run, a global one stops the run). Each run stays under the free plan's 50 requests.
 - **Cleaning up.** A deleted channel is forgotten and the server is told (in `/updates list` and on the website). After 3 refused posts in a row the bot asks Discord whether it is still in the server; if not, nothing is sent there and its settings are removed after 30 days. A person whose DMs are closed is paused until they use `/updates dm` again.
+- **The gateway listener** (`src/gateway.js`): reactions only arrive over Discord's gateway, so ONE always-on Durable Object (SQLite-backed, the free plan's kind) keeps that connection: intents GUILDS + GUILD_MESSAGE_REACTIONS only (no privileged intent, never message content), heartbeats on the object's alarm, resume after a drop, identify again when Discord ends the session, a stop on a bad token or intents (tried again 6 hours later). The cron pokes it every 5 minutes, so it comes back if it ever died; `/health` shows it. It only looks at reactions on pickers (a set lookup), one member at a time. Free plan note: an always-on Durable Object uses about 11,000 of the 13,000 GB-s of Durable Object time the free plan gives an account a day, so it should be the only always-on one on that account.
 - **The website** is served by the same Worker: a landing page, the game catalogue, the server dashboard (a compact grid of game tiles; a tap opens the game's channel, ping role, test, test ping and last update), the personal DM page (with **Test my DMs**) and "Your servers". The dashboard opens with a signed link (HMAC) that works for 30 minutes and only for that server or person, from `/updates web` and `/updates dm`, or from "Your servers" after signing in. The link sits after `#` in the address, so it is never sent to a server or in a referrer, and the page removes it from the address bar.
 - **Sign in with Discord** (optional, off until `DISCORD_CLIENT_SECRET` is set): OAuth2 with a state value and PKCE, scopes `identify guilds`. Discord's access token is used once to read who you are and which servers you manage, then dropped. The session is a random value in a signed HttpOnly, SameSite=Lax (Secure on https) cookie; the database keeps only its SHA-256, for 7 days. Opening a server asks Discord again (with the bot) whether you still have Manage Server or Administrator there. The session API takes JSON only and refuses another site's Origin.
 
@@ -87,8 +111,13 @@ Game names, logos, icons and artwork belong to their owners (Epic Games, Riot Ga
 src/
   worker.js        routes: /interactions, /api/*, the website, the cron
   verify.js        Discord's Ed25519 signature check
-  interactions.js  /updates (every subcommand, menus, buttons, autocomplete; who may use what)
-  commands.js      the command as registered with Discord (default_member_permissions = Manage Server)
+  interactions.js  /updates and /games (every subcommand, menus, buttons, autocomplete; who may use what)
+  commands.js      the commands as registered with Discord (/updates: default_member_permissions = Manage Server; /games: everyone)
+  gateway.js       the gateway listener (a Durable Object): the picker's reactions
+  panel.js         the game picker: its message, reactions → roles, All games, the lock, DM me, making channels and roles
+  rq.js            the line for reaction calls (one per channel, 250 ms apart, 429s waited out)
+  emoji.js         the picker's emoji (defaults, parsing, comparing)
+  api-picker.js    the dashboard's game picker API
   auth.js          optional "Sign in with Discord" for the website
   checker.js       the cron: read, queue, send, clean up
   sources.js       each kind of source (Fortnite, VALORANT, Steam, RSS, Minecraft, Roblox, League)
@@ -111,7 +140,7 @@ You need Node 22.13 or newer and a Cloudflare account. Nothing below puts a secr
 1. **Discord application**: create one at https://discord.com/developers/applications. Note the **Application ID** and **Public Key** (General Information) and the bot **token** (Bot > Reset Token). Under Installation, allow **Guild Install** (scopes `bot` + `applications.commands`) and **User Install** (`applications.commands`, for DMs).
 2. **Database**: `npx wrangler d1 create game-update-bot`, then put the printed `database_id` in `wrangler.toml`. Apply the tables: `npx wrangler d1 migrations apply game-update-bot --remote`.
 3. **Secrets**: `npx wrangler secret put DISCORD_TOKEN`, then the same for `DISCORD_PUBLIC_KEY`, `APP_ID` and `LINK_SECRET` (any random string of 32+ characters).
-4. **Deploy**: `npx wrangler deploy`. Note the address (`https://game-update-bot.<you>.workers.dev`).
+4. **Deploy**: `npx wrangler deploy` (it also creates the gateway listener's Durable Object, from `[[migrations]] new_sqlite_classes = ["Gateway"]` in `wrangler.toml`). The listener connects at the next cron run (within 5 minutes); `/health` then shows `listener.connected: true`. Note the address (`https://game-update-bot.<you>.workers.dev`).
 5. **Commands and endpoint**: create a git-ignored `SECRETS.txt` next to this README with two lines, `DISCORD_TOKEN=...` and `APP_ID=...`, then run `node scripts/register.mjs https://game-update-bot.<you>.workers.dev`. It registers `/updates` and sets the Interactions Endpoint URL (Discord checks the signature right away).
 6. Open the address: the **Add to Discord** button is ready.
 7. Optional, **Sign in with Discord** on the website: Developer Portal → your application → **OAuth2** → **Redirects** → add `https://<your site>/auth/callback` (for PatchPing: `https://patchping.pages.dev/auth/callback`) and save; on the same page, **Client Secret** → **Reset Secret** → copy it, then `npx wrangler secret put DISCORD_CLIENT_SECRET` and paste it. Apply the new table first: `npx wrangler d1 migrations apply game-update-bot --remote`. Without the secret the sign-in button stays hidden and `/updates web` is the way in.

@@ -6,7 +6,10 @@
 //                (/updates is registered with default_member_permissions = Manage Server, so members don't even see it;
 //                if a server owner shows it to others in Server Settings > Integrations, this check still says no.)
 //   in DMs       everyone: /updates dm (their own DM updates), /updates test where:dm (a test DM) and /updates help.
+//   the game picker's staff role (05/12) may also use /updates picks (a member's picks), and nothing else.
 import { makeDiscord, editOriginal, explain, CANNOT_DM } from './discord.js';
+import { ALL, makeIo, panelConfig, getPanel, savePanel, postPanel, refreshPanel, forgetSomewhere, makeChannel, makeRoles, getPicks, setPicksSomewhere, permsHelp, missingOf, LOCK_GRACE, isLocked, setDmFor } from './panel.js';
+import { parseEmoji } from './emoji.js';
 import { makeNet, steamSearch } from './sources.js';
 import { testEmbed, GENERIC_TEST, DM_TEST_TEXT, GENERIC_DM_TEST } from './embeds.js';
 import { makeLink, LINK_MINUTES } from './links.js';
@@ -16,7 +19,7 @@ import {
   ensureGuild, getGuild, setGuildChannel, serverGames, setSub, setEnabledMany, customCount, addGame, getSource,
   ensureDmUser, userGames, setDm, setDmMany, failuresOf, cooldown, LIMITS,
 } from './store.js';
-import { clip, safe } from './util.js';
+import { clip, safe, parse, MINUTE } from './util.js';
 
 const EPHEMERAL = 64, COLOR = 0x5865f2, TEXT = new Set([0, 5]);
 export const TEST_GAP = 30000;
@@ -28,6 +31,16 @@ const userOf = (i) => i.member?.user?.id || i.user?.id || null;
 export const canManage = (i) => { try { const p = BigInt(i.member?.permissions || '0'); return (p & (PERMS.MANAGE_GUILD | PERMS.ADMINISTRATOR)) !== 0n; } catch { return false; } };
 const installedHere = (i) => !!i.guild_id && (!i.authorizing_integration_owners || i.authorizing_integration_owners['0'] === i.guild_id);
 const optsOf = (i) => { const sub = i.data?.options?.[0]; return { sub: sub?.name, o: Object.fromEntries((sub?.options || []).map((x) => [x.name, x])) }; };
+// what the bot may do where the command was used (Discord sends it with every interaction); null = unknown
+const appPerms = (i) => { try { return i.app_permissions != null ? BigInt(i.app_permissions) : null; } catch { return null; } };
+const onOff = (b) => (b ? 'on' : 'off');
+// the game picker's staff role: /updates picks and its menu only
+async function staffMayPick(env, i) {
+  const sub = i.data?.options?.[0]?.name;
+  if (!((i.type === 2 && sub === 'picks') || (i.type === 3 && /^p:\d+$/.test(i.data?.custom_id || '')))) return false;
+  const p = await getPanel(env, i.guild_id);
+  return !!p?.staff_role_id && (i.member?.roles || []).includes(p.staff_role_id);
+}
 const textChannelHere = (i) => (i.channel && TEXT.has(i.channel.type) ? i.channel_id : null) || (i.channel ? null : i.channel_id) || null;
 // the bot isn't in this server (its commands can still show here when a person added PatchPing for themselves)
 const notHere = (env, gid) => reply("**PatchPing isn't in this server yet.** A server manager can add it with the button below, then run `/updates setup` again. (You can see its commands here because PatchPing is added to your account for DMs.)",
@@ -81,7 +94,10 @@ export async function handleInteraction(env, i, ctx, origin) {
   if (i.type === 1) return { type: 1 };
   const gid = i.guild_id || null;
   // in a server: managers only, whatever was pressed or typed (an old message's menu or button included)
-  if (gid && !canManage(i)) return i.type === 4 ? { type: 8, data: { choices: [] } } : reply(NOT_ADMIN);
+  // /games and its menu: for everyone (each person only ever changes their own picks)
+  if (i.type === 2 && i.data?.name === 'games') return gamesCommand(env, i, origin);
+  if (i.type === 3 && /^m:(pick|dm)$/.test(i.data?.custom_id || '')) return memberComponent(env, i, ctx);
+  if (gid && !canManage(i) && !(await staffMayPick(env, i))) return i.type === 4 ? { type: 8, data: { choices: [] } } : reply(NOT_ADMIN);
   if (i.type === 4) return autocomplete(env, i);
   if (i.type === 3) return component(env, i, ctx, origin);
   if (i.type !== 2 || i.data?.name !== 'updates') return reply('Unknown command.');
@@ -98,6 +114,9 @@ export async function handleInteraction(env, i, ctx, origin) {
   if (!installedHere(i)) return notHere(env, gid);
   if (sub === 'list') return listCommand(env, i, gid);
 
+  if (sub === 'setup' && o.create?.value) return setupCreate(env, i, ctx, o, gid);
+  if (sub === 'panel') return panelCommand(env, i, ctx, o, gid);
+  if (sub === 'picks') return picksCommand(env, i, o, gid);
   if (sub === 'setup') {
     const chosen = o.channel ? i.data.resolved?.channels?.[o.channel.value] : null;
     const ch = chosen ? chosen.id : textChannelHere(i);
@@ -140,6 +159,7 @@ export async function handleInteraction(env, i, ctx, origin) {
     });
     return DEFERRED;
   }
+  if (sub === 'ping' && o.game?.value === ALL) return allRoleCommand(env, i, ctx, o, gid);
   if (sub === 'channel' || sub === 'ping') {
     const games = await serverGames(env, gid);
     const gm = findGame(games, o.game?.value);
@@ -151,10 +171,12 @@ export async function handleInteraction(env, i, ctx, origin) {
       await setSub(env, gid, gm.id, { enabled: true, channel: chosen ? chosen.id : null });
       return reply(chosen ? `✅ **${safe(gm.name)}** updates now go to <#${chosen.id}> (and the game is on).` : `✅ **${safe(gm.name)}** updates go to the server's update channel again.`);
     }
+    if (o.make?.value) return makeRoleCommand(env, i, ctx, o, gid, gm);
     const role = o.role ? i.data.resolved?.roles?.[o.role.value] : null;
     if (role && role.id === gid) return reply("Use a role, not @everyone.");
     if (role && role.managed) return reply("That role belongs to a bot or integration: pick another one.");
     await setSub(env, gid, gm.id, { role: role ? role.id : null });
+    ctx.waitUntil(refreshPanel(makeIo(env, makeDiscord(env)), gid).catch((e) => console.error('picker refresh', e?.message || e))); // the game picker shows the new role
     if (!role) return reply(`✅ No ping for **${safe(gm.name)}** updates any more.`);
     const canPing = role.mentionable || botMentionsAll(i);
     return reply(`✅ **${safe(gm.name)}** updates will mention <@&${role.id}>.` + (gm.enabled ? '' : ' (The game is off: turn it on with `/updates games`.)') + (canPing ? ' Check it with `/updates test game:… ping:True`.' : "\n⚠️ That role can't be mentioned by everyone: make it mentionable, or give the bot **Mention @everyone, @here and All Roles**, or the ping will be silent."));
@@ -172,6 +194,185 @@ export async function handleInteraction(env, i, ctx, origin) {
   return reply('Unknown subcommand. Try `/updates help`.');
 }
 const botMentionsAll = (i) => { try { return (BigInt(i.app_permissions || '0') & (PERMS.MENTION_EVERYONE | PERMS.ADMINISTRATOR)) !== 0n; } catch { return false; } };
+const MENTIONABLE_NOTE = "\nThe new roles can be mentioned by anyone (that's how the bot can ping them). To keep that for PatchPing only, give it **Mention @everyone, @here and All Roles** and switch off **Allow anyone to @mention this role** on each.";
+
+// ---- /updates setup create:True: "make it for me" (05/12): a #game-updates channel members can read and react in,
+// never type in; it becomes the update channel
+async function setupCreate(env, i, ctx, o, gid) {
+  if (o.channel) return reply('Give **either** `channel` (a channel you have) **or** `create:True` (a new one).');
+  const perms = appPerms(i);
+  const miss = missingOf(perms, ['MANAGE_CHANNELS']);
+  if (miss.length) { const h = permsHelp(env, gid, miss, 'make a channel'); return reply(h.content, { components: h.components }); }
+  defer(ctx, env, i, async (dc) => {
+    const r = await makeChannel(makeIo(env, dc), gid, { category: !!o.category?.value, perms });
+    if (!r.ok) return r.missing ? permsHelp(env, gid, r.missing, 'make the channel') : { content: `❌ The channel couldn't be made: ${r.error}.` };
+    if (!r.existed) await dc('POST', `/channels/${r.channel}/messages`, { embeds: [{ title: '✅ Game updates will be posted here', description: 'Members can read and react here, not type. Pick your games on the game picker when it is posted.', color: COLOR }], allowed_mentions: { parse: [] } });
+    const m = await gamesMessage(env, gid);
+    return { content: `✅ ${r.existed ? 'Your update channel is still' : 'Made'} <#${r.channel}>${r.category ? ' (in a new "Game updates" category)' : ''}: members can read and react there, but not type or make threads. Updates go there now.\nNext: pick games below, then \`/updates panel\` posts the game picker (it makes the roles too).\n` + m.content, components: m.components };
+  });
+  return DEFERRED;
+}
+
+// ---- /updates ping game:X make:True: a new role "X updates" for that game
+function makeRoleCommand(env, i, ctx, o, gid, gm) {
+  if (o.role) return reply('Give **either** `role` (a role you have) **or** `make:True` (a new one).');
+  const perms = appPerms(i);
+  const miss = missingOf(perms, ['MANAGE_ROLES']);
+  if (miss.length) { const h = permsHelp(env, gid, miss, 'make a role'); return reply(h.content, { components: h.components }); }
+  defer(ctx, env, i, async (dc) => {
+    const io = makeIo(env, dc);
+    const r = await makeRoles(io, gid, { games: [gm], perms });
+    if (r.missing) return permsHelp(env, gid, r.missing, 'make the role');
+    const id = r.roles[gm.id];
+    if (!id) return { content: `❌ The role couldn't be made: ${r.failed[0] || r.error || 'Discord refused'}.` };
+    await refreshPanel(io, gid);
+    return { content: `✅ **${safe(gm.name)}** updates will mention <@&${id}>${r.reused.length ? ' (a role with that name was already there)' : ''}.` + (gm.enabled ? '' : ' (The game is off: turn it on with `/updates games`.)') + (r.made.length && r.mentionable ? MENTIONABLE_NOTE : '') };
+  });
+  return DEFERRED;
+}
+
+// ---- /updates ping game:All games: the game picker's All role (update posts mention it with every game's role)
+async function allRoleCommand(env, i, ctx, o, gid) {
+  await ensureGuild(env, gid, textChannelHere(i));
+  if (o.make?.value) {
+    if (o.role) return reply('Give **either** `role` **or** `make:True`.');
+    const perms = appPerms(i), miss = missingOf(perms, ['MANAGE_ROLES']);
+    if (miss.length) { const h = permsHelp(env, gid, miss, 'make a role'); return reply(h.content, { components: h.components }); }
+    defer(ctx, env, i, async (dc) => {
+      const io = makeIo(env, dc);
+      const r = await makeRoles(io, gid, { all: true, perms });
+      if (r.missing) return permsHelp(env, gid, r.missing, 'make the role');
+      if (!r.roles[ALL]) return { content: `❌ The role couldn't be made: ${r.failed[0] || r.error || 'Discord refused'}.` };
+      await refreshPanel(io, gid);
+      return { content: `✅ The **All games** role is <@&${r.roles[ALL]}>: everyone who picks All games on the game picker gets it, and update posts mention it.` + (r.made.length && r.mentionable ? MENTIONABLE_NOTE : '') };
+    });
+    return DEFERRED;
+  }
+  const role = o.role ? i.data.resolved?.roles?.[o.role.value] : null;
+  if (role && (role.id === gid || role.managed)) return reply('Pick a normal role (not @everyone, not a bot\'s role).');
+  await savePanel(env, gid, { all_role_id: role ? role.id : null });
+  ctx.waitUntil(refreshPanel(makeIo(env, makeDiscord(env)), gid).catch((e) => console.error('picker refresh', e?.message || e)));
+  return reply(role ? `✅ The **All games** role is now <@&${role.id}>.` : '✅ No **All games** role any more (the game picker hides it).');
+}
+
+// ---- /updates panel: settings (lock, DM me, ping All, staff role), then post the game picker or update it in place
+async function panelCommand(env, i, ctx, o, gid) {
+  const patch = {};
+  if (o.lock) patch.lock = o.lock.value === 'on';
+  if (o.dm) patch.dm = o.dm.value === 'on';
+  if (o.ping_all) patch.ping_all = o.ping_all.value === 'on';
+  if (o.staff) {
+    const role = i.data.resolved?.roles?.[o.staff.value];
+    if (!role || role.id === gid || role.managed) return reply("Pick a normal role for the staff (not @everyone, not a bot's role).");
+    patch.staff_role_id = role.id;
+  }
+  const chosen = o.channel ? i.data.resolved?.channels?.[o.channel.value] : null;
+  if (o.channel && (!chosen || !TEXT.has(chosen.type))) return reply('Pick a text or announcement channel.');
+  await ensureGuild(env, gid, null);
+  const saved = await savePanel(env, gid, patch);
+  const perms = appPerms(i);
+  const summary = `**Lock:** ${onOff(saved.lock)} · **DM me:** ${onOff(saved.dm)} · **Ping All:** ${onOff(saved.ping_all)}${saved.staff_role_id ? ` · **Staff:** <@&${saved.staff_role_id}>` : ''}`;
+  defer(ctx, env, i, async (dc) => {
+    await forgetSomewhere(env, gid);
+    const r = await postPanel(makeIo(env, dc), gid, { channel: chosen?.id || null, perms });
+    if (!r.ok) {
+      if (r.missing) { const h = permsHelp(env, gid, r.missing, 'post the game picker'); return { ...h, content: `Saved: ${summary}\n\n` + h.content }; }
+      return { content: `Saved: ${summary}\n❌ The game picker couldn't be posted: ${r.error}.` };
+    }
+    const lines = [`✅ Game picker ${r.created ? 'posted in' : 'updated in'} <#${r.channel}>: ${r.cfg.games.length} game${r.cfg.games.length === 1 ? '' : 's'}${r.cfg.allRole ? ' + All games' : ''}${r.cfg.dm ? ' + DM me' : ''}.`, summary];
+    if (r.madeChannel) lines.push(`Made <#${r.madeChannel}> for it (members read and react, never type).`);
+    if (r.made?.made.length) lines.push(`Made ${r.made.made.length} role${r.made.made.length === 1 ? '' : 's'}: ${clip(r.made.made.join(', '), 600)}.` + (r.made.mentionable ? MENTIONABLE_NOTE : ''));
+    if (r.made?.failed.length) lines.push(`⚠️ Some roles couldn't be made: ${clip(r.made.failed.join('; '), 400)}`);
+    if (r.cfg.left.length) lines.push(`⚠️ Discord allows 20 reactions on a message, so ${clip(r.cfg.left.map((x) => x.short || x.name).join(', '), 400)} ${r.cfg.left.length === 1 ? "isn't" : "aren't"} on it. Hide some games from the picker on the website (\`/updates web\`).`);
+    if (r.warn.length) lines.push(`⚠️ Without **${r.warn.join(', ')}** PatchPing can't tidy members' reactions (the lock, picking every game). Re-invite it from \`/updates help\` to add it.`);
+    if (r.sync && r.sync.ok === false && r.sync.error) lines.push(`⚠️ Some of the picker's reactions couldn't be added: ${r.sync.error}.`);
+    if (saved.lock) lines.push(`🔒 Members get ${LOCK_GRACE / MINUTE} minutes from their first reaction, then their picks are final. Staff change them with \`/updates picks\` or on the website.`);
+    return { content: clip(lines.join('\n'), 1900) };
+  });
+  return DEFERRED;
+}
+
+// ---- /updates picks member:@x: their picks, and a menu to change them (admins and the staff role)
+function picksMessage(cfg, row, uid) {
+  const picks = new Set(parse(row?.picks, []));
+  const names = picks.has(ALL) ? 'All games' : cfg.games.filter((x) => picks.has(x.id)).map((x) => x.short || x.name).join(', ') || 'nothing yet';
+  const lockedNow = cfg.lock && row?.first_at != null && Date.now() - row.first_at >= LOCK_GRACE;
+  const emoji = (s) => { const e = parseEmoji(s); return e ? (e.id ? { id: e.id, name: e.name, animated: e.animated } : { name: e.name }) : undefined; };
+  const options = [...cfg.games.map((x) => ({ label: clip(x.short || x.name, 100), value: x.id, emoji: emoji(x.emoji), default: picks.has(x.id) }))];
+  if (cfg.allRole) options.push({ label: 'All games', value: ALL, emoji: emoji(cfg.allEmoji), description: 'Every game (instead of picking them one by one)', default: picks.has(ALL) });
+  return {
+    content: `**<@${uid}>'s picks:** ${safe(names)}${row?.dm ? ' · DMs on' : ''}${lockedNow ? ' · 🔒 locked' : ''}${row?.by_staff ? ` · last changed by <@${row.by_staff}>` : ''}\nChange them below (their roles follow; their reactions that no longer match are removed: Discord never lets a bot react for someone). Picking every game puts them on All games.`,
+    components: options.length ? [{ type: 1, components: [{ type: 3, custom_id: `p:${uid}`, min_values: 0, max_values: Math.min(25, options.length), placeholder: 'Their games', options: options.slice(0, 25) }] }] : [],
+  };
+}
+async function picksCommand(env, i, o, gid) {
+  const uid = o.member?.value;
+  const u = i.data.resolved?.users?.[uid];
+  if (!uid) return reply('Pick a member.');
+  if (u?.bot) return reply("Bots don't pick games.");
+  const cfg = await panelConfig(env, gid);
+  if (!cfg.message) return reply('There is no game picker here yet: an admin posts it with `/updates panel`.');
+  return reply('', picksMessage(cfg, await getPicks(env, gid, uid), uid));
+}
+
+// ---- /games (everyone): their own picks, with the same roles and rules as the picker's reactions (it IS the same
+// data: reacting changes what /games shows, and /games removes their reactions that no longer match)
+const LOCKED_TEXT = "🔒 **Your picks are locked by the server's staff.** Ask a moderator to change them.";
+const emojiOf = (s) => { const e = parseEmoji(s); return e ? (e.id ? { id: e.id, name: e.name, animated: e.animated } : { name: e.name }) : undefined; };
+function memberMessage(cfg, row, { locked = false, note = '' } = {}) {
+  const picks = new Set(parse(row?.picks, []));
+  const names = picks.has(ALL) ? 'All games' : cfg.games.filter((x) => picks.has(x.id)).map((x) => x.short || x.name).join(', ') || 'none yet';
+  const options = cfg.games.map((x) => ({ label: clip(x.short || x.name, 100), value: x.id, emoji: emojiOf(x.emoji), default: picks.has(x.id) }));
+  if (cfg.allRole) options.push({ label: 'All games', value: ALL, emoji: emojiOf(cfg.allEmoji), description: 'Every update, every game', default: picks.has(ALL) });
+  const rows = [{ type: 1, components: [{ type: 3, custom_id: 'm:pick', min_values: 0, max_values: options.length, placeholder: locked ? 'Locked by the staff' : 'Pick your games', disabled: locked, options }] }];
+  if (cfg.dm) rows.push({ type: 1, components: [{ type: 2, custom_id: 'm:dm', style: row?.dm ? 3 : 2, label: `DM me my games: ${row?.dm ? 'on' : 'off'}`, emoji: emojiOf(cfg.dmEmoji) }] });
+  const how = locked ? LOCKED_TEXT : `Pick in the menu: you get each game's role, and its updates mention you.${cfg.allRole ? ' Picking every game puts you on **All games**.' : ''}${cfg.lock ? ` 🔒 Your picks are final ${LOCK_GRACE / MINUTE} minutes after your first pick.` : ''}`;
+  return { content: clip(`${note ? note + '\n' : ''}**Your games here** (only you see this): ${safe(names)}${row?.dm ? ' · 📩 in your DMs too' : ''}\n${how}`, 1900), components: rows };
+}
+async function gamesCommand(env, i, origin) {
+  const gid = i.guild_id || null, uid = userOf(i);
+  if (!gid) return dmCommand(env, i, {}, uid, null, siteOf(env, origin)); // in DMs: their DM games
+  if (!installedHere(i)) return notHere(env, gid);
+  const cfg = await panelConfig(env, gid);
+  if (!cfg.games.length) return reply(canManage(i) ? "No game has a role here yet, so there's nothing to pick. Post the game picker with `/updates panel` (it makes the roles)." : "This server hasn't set up game roles yet, so there's nothing to pick here. Ask an admin (they run `/updates panel`). You can still get updates in your DMs: use `/games` in your DMs with PatchPing.");
+  const row = await getPicks(env, gid, uid);
+  const staff = canManage(i) || (!!cfg.staffRole && (i.member?.roles || []).includes(cfg.staffRole));
+  return reply('', memberMessage(cfg, row, { locked: isLocked(cfg, row) && !staff }));
+}
+async function memberComponent(env, i, ctx) {
+  const gid = i.guild_id || null, uid = userOf(i);
+  if (!gid) return reply('This menu is out of date. Run `/games` again.');
+  const cfg = await panelConfig(env, gid);
+  if (!cfg.games.length) return reply("This server has no game roles any more. Ask an admin.");
+  const row = await getPicks(env, gid, uid);
+  const staff = canManage(i) || (!!cfg.staffRole && (i.member?.roles || []).includes(cfg.staffRole));
+  const name = i.member?.nick || i.member?.user?.global_name || i.member?.user?.username || null;
+  if (i.data.custom_id === 'm:pick') {
+    if (isLocked(cfg, row) && !staff) return updateMsg('', memberMessage(cfg, row, { locked: true }));
+    const values = Array.isArray(i.data.values) ? i.data.values.map(String) : [];
+    defer(ctx, env, i, async (dc) => {
+      const io = makeIo(env, dc);
+      const r = await setPicksSomewhere(io, gid, uid, values, { name });
+      const now = await getPicks(env, gid, uid);
+      const swapped = r.picks?.includes(ALL) && !values.includes(ALL);
+      const note = `✅ Saved.${swapped ? ' You picked every game, so you are on **All games** instead (one role, every update).' : ''}${r.failed?.length ? " ⚠️ Some roles couldn't be changed: tell an admin (PatchPing needs Manage Roles, and its role above the game roles)." : ''}`;
+      return memberMessage(cfg, now, { note, locked: isLocked(cfg, now) && !staff });
+    });
+    return { type: 6 };
+  }
+  // m:dm: "DM me my games" on or off (not bound by the lock: it's their own DMs)
+  const on = !row?.dm;
+  defer(ctx, env, i, async (dc) => {
+    const io = makeIo(env, dc);
+    const r = await setDmFor(io, cfg, uid, on, { name });
+    if (!on && cfg.message && cfg.channel) { io.q.removeUser(cfg.channel, cfg.message, cfg.dmEmoji, uid); await io.q.idle(); } // their 📩 reaction follows
+    const now = await getPicks(env, gid, uid);
+    const note = !r.ok ? (r.closed ? '❌ **Your DMs are closed to PatchPing**, so DMs stay off. Allow direct messages from this server (its Privacy Settings), then press the button again.' : `❌ The DM couldn't be sent: ${r.why}. DMs stay off.`)
+      : on ? '✅ DMs on: PatchPing just sent you a short DM, and the games you pick will come to your DMs too.' : '✅ DMs off for these games.';
+    return memberMessage(cfg, now, { note, locked: isLocked(cfg, now) && !staff });
+  });
+  return { type: 6 };
+}
 
 // the deferred part: ctx.waitUntil keeps the Worker alive until the answer is edited
 function defer(ctx, env, i, work) {
@@ -262,7 +463,9 @@ async function listCommand(env, i, gid) {
   const games = (await serverGames(env, gid)).filter((x) => x.enabled);
   if (!g && !games.length) return reply('Nothing set up here yet. Start with `/updates setup`.');
   const lines = games.map((x) => `• **${safe(x.short || x.name)}** → ${x.channel ? `<#${x.channel}>` : g?.channel_id ? `<#${g.channel_id}>` : '_no channel_'}${x.role ? ` · pings <@&${x.role}>` : ''}${x.problem ? ' · ⚠️ source unreachable' : ''}`);
-  let text = `**Update channel:** ${g?.channel_id ? `<#${g.channel_id}>` : '_none: `/updates setup`_'}\n**Games on (${games.length}):**\n${lines.join('\n') || '_none: `/updates games`_'}`;
+  const p = await getPanel(env, gid);
+  const picker = p?.message_id ? `<#${p.channel_id}> · lock ${onOff(p.lock)} · DM me ${onOff(p.dm)}${p.all_role_id ? ` · All role <@&${p.all_role_id}>` : ''}` : '_none: `/updates panel`_';
+  let text = `**Update channel:** ${g?.channel_id ? `<#${g.channel_id}>` : '_none: `/updates setup`_'}\n**Game picker:** ${picker}\n**Games on (${games.length}):**\n${lines.join('\n') || '_none: `/updates games`_'}`;
   const f = await failuresOf(env, { guild: gid }, 3);
   if (f.length) text += '\n**Recent problems:**\n' + f.map((x) => `• <t:${Math.floor(x.at / 1000)}:R> ${x.error}`).join('\n');
   return reply(clip(text, 1900));
@@ -301,6 +504,20 @@ async function component(env, i, ctx, origin) {
     });
     return DEFERRED;
   }
+  const pk = /^p:(\d{15,25})$/.exec(cid);
+  if (pk) { // /updates picks: staff set a member's picks
+    if (!gid) return reply('This menu is out of date. Run the command again.');
+    const values = Array.isArray(i.data.values) ? i.data.values.map(String) : [];
+    defer(ctx, env, i, async (dc) => {
+      const io = makeIo(env, dc);
+      const r = await setPicksSomewhere(io, gid, pk[1], values, { by: uid });
+      const cfg = await panelConfig(env, gid);
+      const msg = picksMessage(cfg, await getPicks(env, gid, pk[1]), pk[1]);
+      const bad = r.failed?.length ? `\n⚠️ ${r.failed.length} role change${r.failed.length === 1 ? '' : 's'} failed: PatchPing needs **Manage Roles** and its role above the game roles.` : '';
+      return { ...msg, content: '✅ Saved. ' + msg.content + bad };
+    });
+    return { type: 6 };
+  }
   const m = /^([gd]):(cat|own):(\d)$/.exec(cid);
   if (!m) return reply('This menu is out of date. Run the command again.');
   const [, kind, group, n] = m;
@@ -310,6 +527,8 @@ async function component(env, i, ctx, origin) {
     await ensureGuild(env, gid, textChannelHere(i));
     const part = partOf(await serverGames(env, gid), group, Number(n));
     await setEnabledMany(env, gid, Object.fromEntries(part.map((g) => [g.id, picked.has(g.id)])));
+    // a posted game picker follows (a game switched on gets its role there)
+    ctx.waitUntil(refreshPanel(makeIo(env, makeDiscord(env)), gid, { roles: true, perms: appPerms(i) }).catch((e) => console.error('picker refresh', e?.message || e)));
     return updateMsg('', await gamesMessage(env, gid));
   }
   await ensureDmUser(env, uid);
@@ -341,6 +560,7 @@ async function autocomplete(env, i) {
     const list = games.filter((g) => !q || g.name.toLowerCase().includes(q) || g.id.includes(q) || (g.short || '').toLowerCase().includes(q))
       .sort((a, b) => (b.enabled - a.enabled) || a.name.localeCompare(b.name))
       .map((g) => ({ name: clip(`${g.name}${g.enabled ? (mine ? ' · on in your DMs' : ' · on') : ''}`, 100), value: g.id }));
+    if (sub === 'ping' && gid && (!q || 'all games'.includes(q))) list.unshift({ name: 'All games (the game picker\'s All role)', value: ALL });
     return choices(list);
   }
   return choices([]);
@@ -350,11 +570,13 @@ const HELP = (env) => [
   '**PatchPing** posts a message when a game gets an update: Fortnite, VALORANT, CS2, Deadlock, Minecraft, League of Legends, Roblox, many Steam games, and any Steam game or RSS / Atom feed you add.',
   '',
   "**In a server, PatchPing is for its admins** (Manage Server or Administrator): other members don't see `/updates`, and the bot answers no one else. A server owner can change who sees the command in **Server Settings → Integrations → PatchPing**; the settings still need Manage Server.",
-  '`/updates setup` pick the channel · `/updates games` turn games on or off · `/updates add` add any Steam game or a feed',
-  "`/updates channel` a game's own channel · `/updates ping` mention a role · `/updates web` manage it all on the website",
+  '`/updates setup` pick the channel (`create:True` makes a #game-updates channel where members read and react, never type) · `/updates games` turn games on or off · `/updates add` add any Steam game or a feed',
+  "`/updates channel` a game's own channel · `/updates ping` mention a role (`make:True` makes one) · `/updates web` manage it all on the website",
+  `**Game picker:** \`/updates panel\` posts a message where members react to get a game's role (it makes the roles). Picking every game = **All games**. \`lock:on\` = members pick once (${LOCK_GRACE / MINUTE} minutes), then only staff change it with \`/updates picks\`. \`dm:on\` adds a 📩 reaction: their games in DMs too.`,
   "`/updates test` a test message: `ping:True` really mentions the game's role, `where:dm` sends you a test DM · `/updates list` what this server follows",
   '',
-  '**Your own DMs** (anyone, in your DMs with PatchPing): `/updates dm` pick games · `/updates test where:dm` check that DMs reach you',
+  '**For everyone:** `/games` in a server picks your games there (their roles, the same as reacting on the game picker; `DM me my games` too). `/games` in your DMs with PatchPing = your DM games.',
+  '**Your own DMs** (anyone, in your DMs with PatchPing): `/updates dm` or `/games` pick games · `/updates test where:dm` check that DMs reach you',
   '',
-  `Add the bot to another server: ${inviteUrl(env.APP_ID)}`,
+  `Add the bot to another server (or add it again here to give it the game picker's permissions: Manage Roles, Manage Channels, Add Reactions, Manage Messages, Read Message History): ${inviteUrl(env.APP_ID)}`,
 ].join('\n');

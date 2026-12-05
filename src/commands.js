@@ -5,9 +5,11 @@
 // /updates in a server (Administrators always do). A server owner can change that in Server Settings > Integrations >
 // PatchPing, but the bot checks Manage Server / Administrator itself on every command, menu, button and autocomplete
 // in a server anyway (src/interactions.js). In DMs with the bot, everyone can use /updates dm, test where:dm and help.
+// The game picker's staff role may use /updates picks (shown to them only if the owner allows it in Integrations).
 const TEXT_CHANNELS = [0, 5]; // text, announcement
 const game = (required = false, description = 'The game') => ({ type: 3, name: 'game', description, required, autocomplete: true });
 export const MANAGE_GUILD = String(1 << 5); // "32"
+const ON_OFF = [{ name: 'On', value: 'on' }, { name: 'Off', value: 'off' }];
 
 export const COMMAND = {
   name: 'updates',
@@ -18,7 +20,11 @@ export const COMMAND = {
   default_member_permissions: MANAGE_GUILD,
   options: [
     { type: 1, name: 'setup', description: 'Pick the channel where game updates are posted',
-      options: [{ type: 7, name: 'channel', description: 'Where to post (default: this channel)', channel_types: TEXT_CHANNELS }] },
+      options: [
+        { type: 7, name: 'channel', description: 'Where to post (default: this channel)', channel_types: TEXT_CHANNELS },
+        { type: 5, name: 'create', description: 'True: make a new #game-updates channel (members read and react, never type)' },
+        { type: 5, name: 'category', description: 'With create: put it in a new "Game updates" category' },
+      ] },
     { type: 1, name: 'games', description: 'Turn games on or off for this server' },
     { type: 1, name: 'add', description: 'Add any Steam game, or an RSS / Atom feed',
       options: [
@@ -32,7 +38,8 @@ export const COMMAND = {
     { type: 1, name: 'channel', description: "Give a game its own channel (empty = the server's channel)",
       options: [game(true), { type: 7, name: 'channel', description: "Its channel (leave empty for the server's channel)", channel_types: TEXT_CHANNELS }] },
     { type: 1, name: 'ping', description: 'Mention a role when a game updates (empty = no ping)',
-      options: [game(true), { type: 8, name: 'role', description: 'The role to mention (leave empty for no ping)' }] },
+      options: [game(true), { type: 8, name: 'role', description: 'The role to mention (leave empty for no ping)' },
+        { type: 5, name: 'make', description: 'True: make a new role for it ("Fortnite updates") and use that' }] },
     { type: 1, name: 'test', description: 'Send a test update: in the channel, with its ping, or to your DMs',
       options: [
         game(false, 'Which game (optional)'),
@@ -40,6 +47,16 @@ export const COMMAND = {
         { type: 3, name: 'where', description: 'Where to send it (default: the update channel)',
           choices: [{ name: 'The update channel', value: 'channel' }, { name: 'My DMs (a test DM to you)', value: 'dm' }] },
       ] },
+    { type: 1, name: 'panel', description: 'Post or update the game picker: members react to get pinged for their games',
+      options: [
+        { type: 7, name: 'channel', description: 'Where (default: where it is, else the update channel)', channel_types: TEXT_CHANNELS },
+        { type: 3, name: 'lock', description: 'On: members pick once, then only staff change their picks (default off)', choices: ON_OFF },
+        { type: 3, name: 'dm', description: 'The "DM me" reaction: members also get their games in DMs (default on)', choices: ON_OFF },
+        { type: 3, name: 'ping_all', description: 'Update posts also mention the All games role (default on)', choices: ON_OFF },
+        { type: 8, name: 'staff', description: "Besides Manage Server, this role may change members' picks" },
+      ] },
+    { type: 1, name: 'picks', description: "See or change a member's picks on the game picker (staff)",
+      options: [{ type: 6, name: 'member', description: 'The member', required: true }] },
     { type: 1, name: 'list', description: 'What this server follows, and where it is posted' },
     { type: 1, name: 'web', description: 'Get a private link to manage this server on the website',
       options: [{ type: 5, name: 'revoke', description: 'Cancel every older link for this server first' }] },
@@ -47,4 +64,14 @@ export const COMMAND = {
     { type: 1, name: 'help', description: 'How the bot works' },
   ],
 };
-export const COMMANDS = [COMMAND];
+// 05/12, the owner: "a command that ALL people can use to pick any game". /games has no default_member_permissions:
+// everyone sees it. In a server it opens their own picks (the same roles and rules as the game picker's reactions);
+// in DMs with the bot it is their DM games (like /updates dm). Every answer is private.
+export const GAMES_COMMAND = {
+  name: 'games',
+  description: 'Pick the games you want to be pinged for (or get in your DMs)',
+  type: 1,
+  integration_types: [0, 1],
+  contexts: [0, 1, 2],
+};
+export const COMMANDS = [COMMAND, GAMES_COMMAND];

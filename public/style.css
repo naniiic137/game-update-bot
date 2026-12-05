@@ -318,6 +318,39 @@ dialog.sheet[open] { animation: sheet-in .18s ease-out; }
 .server .btn-row { grid-column: 1 / -1; }
 .server .btn-row .btn { flex: 1 1 auto; }
 
+/* the game picker (dashboard): a preview of the Discord message, its switches, the games' reactions, member picks */
+.picker { margin-top: 16px; }
+.picker-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.stack-tight { display: grid; gap: 10px; min-width: 0; }
+.stack-tight .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.opt-row { display: flex; align-items: center; gap: 12px; justify-content: space-between; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-2); min-width: 0; }
+.opt-name { font-weight: 650; font-size: .92rem; overflow-wrap: anywhere; }
+.pv { padding: 12px; }
+.pv .embed { grid-template-columns: minmax(0, 1fr); }
+.pv-sub { color: #b5bac1; font-size: .8rem; margin: 2px 0 6px; }
+.pv-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: .84rem; color: #dbdee1; padding: 1px 0; min-width: 0; }
+.pv-line b { display: inline; margin: 0; }
+.pv-e { width: 1.4em; text-align: center; flex: none; }
+.pv-more { color: #949ba4; font-size: .76rem; }
+.pv-empty { color: #949ba4; font-size: .82rem; padding: 4px 0; }
+.rx-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.rx { display: inline-flex; align-items: center; gap: 5px; background: #2b2d31; border: 1px solid #3f4147; border-radius: 8px; padding: 1px 7px; font-size: .85rem; color: #dbdee1; }
+.rx i { font-style: normal; font-size: .72rem; color: #b5bac1; }
+.pick-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 8px; }
+.pick-row { display: grid; grid-template-columns: 52px 36px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); min-width: 0; }
+.pick-row.off { opacity: .62; }
+.pick-row .gi { width: 36px; height: 36px; border-radius: 10px; }
+.pick-row .pr-name { min-width: 0; line-height: 1.25; }
+.pick-row .pr-name b { display: block; font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+input.emoji-in { width: 100%; min-height: 38px; padding: 0 4px; text-align: center; font-size: 1.2rem; border-radius: 10px; border: 1px solid var(--line-2); background: var(--bg); color: var(--text); font-family: inherit; }
+.field input.emoji-in { width: 72px; }
+.warn-text { color: var(--warn); }
+.mlist { margin-top: 8px; border: 1px solid var(--line); border-radius: 12px; }
+.mlist li.mrow { grid-template-columns: minmax(0, 1fr) auto; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.chip { font-size: .74rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--brand-soft); color: var(--brand); }
+.chip.off { background: var(--bg-3); color: var(--muted); }
+
 @media (prefers-reduced-motion: reduce) {
   .switch, .switch::after, .gcard, .tile, .server, .art img, .btn { transition: none; }
   dialog.sheet[open] { animation: none; }
@@ -327,7 +360,7 @@ dialog.sheet[open] { animation: sheet-in .18s ease-out; }
 
 /* ---- tablets and phones */
 @media (max-width: 900px) {
-  .hero-grid, .manage-grid, .cols-2 { grid-template-columns: minmax(0, 1fr); }
+  .hero-grid, .manage-grid, .cols-2, .picker-grid { grid-template-columns: minmax(0, 1fr); }
   .grid-3 { grid-template-columns: minmax(0, 1fr); }
   .hero { padding-top: 34px; }
 }
@@ -338,7 +371,10 @@ dialog.sheet[open] { animation: sheet-in .18s ease-out; }
   .acct-btn { padding: 0 4px; }
   .account .btn { padding: 0 10px; font-size: .82rem; }
   .account .btn .long { display: none; }
-  .feed-form .row2, .sheet-body .grid2, .mock-split { grid-template-columns: minmax(0, 1fr); }
+  .feed-form .row2, .sheet-body .grid2, .mock-split, .stack-tight .grid2 { grid-template-columns: minmax(0, 1fr); }
+  .pick-row { grid-template-columns: 48px 32px minmax(0, 1fr) auto; }
+  .pick-row .switch { grid-column: 4; grid-row: 1; }
+  .pick-row .btn { grid-column: 3 / -1; grid-row: 2; justify-self: start; }
   .cmds td { display: block; width: 100% !important; }
   .cmds td + td { border-top: 0; padding-top: 0; }
   .cta .btn { flex: 1 1 100%; }

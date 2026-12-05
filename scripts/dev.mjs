@@ -30,6 +30,18 @@ export async function startDev({ port = 9251, host = '127.0.0.1' } = {}) {
   await w.cron(t + 32 * 60000);
   w.discord.refuse.delete(CH2);
   w.discord.messages.length = 0;
+  // the game picker: posted (it makes the roles), three members picked (one picked every game: on All games)
+  await w.cmd('panel', []);
+  const pick = await w.db.prepare('SELECT channel_id, message_id FROM panels').first();
+  const players = [['200000000000000021', 'Sam', ['🦙', '💣']], ['200000000000000022', 'Lina', ['🎯']], ['200000000000000023', 'Max', ['🦙', '🎯', '💣', '🎩', '⚒️', '⚔️', '🟥']]];
+  for (const [id, name, emojis] of players) {
+    w.discord.members[G][id] = [];
+    for (const e of emojis) {
+      w.discord.react(pick.message_id, { id: null, name: e }, id);
+      await w.gateway.reaction(true, { guild_id: G, channel_id: pick.channel_id, message_id: pick.message_id, user_id: id, emoji: { id: null, name: e }, member: { user: { id, username: name.toLowerCase(), global_name: name }, roles: [] } });
+    }
+  }
+  await w.gateway.idle();
 
   // "Sign in with Discord", pretend: the owner signs in once (the real /auth/login → /auth/callback round trip)
   w.env.DISCORD_CLIENT_SECRET = 'pretend-client-secret';

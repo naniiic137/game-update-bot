@@ -15,6 +15,7 @@ import {
 import { json, ID } from './util.js';
 import { TEST_GAP, postTest, sendTestDm, sourceFor } from './interactions.js';
 import { authOn, handleSession } from './auth.js';
+import { picker } from './api-picker.js';
 
 const META_TTL = 60000, meta = new Map(); // a server's channels and roles, kept a minute per Worker instance
 
@@ -90,14 +91,17 @@ async function guildMeta(env, gid, fresh = false) {
   const hit = meta.get(gid);
   if (!fresh && hit && hit.at > Date.now() - META_TTL) return hit;
   const dc = makeDiscord(env);
-  const [g, ch, ro] = await Promise.all([dc('GET', `/guilds/${gid}`), dc('GET', `/guilds/${gid}/channels`), dc('GET', `/guilds/${gid}/roles`)]);
+  const [g, ch, ro, me] = await Promise.all([dc('GET', `/guilds/${gid}`), dc('GET', `/guilds/${gid}/channels`), dc('GET', `/guilds/${gid}/roles`), dc('GET', `/guilds/${gid}/members/${env.APP_ID}`)]);
   if (!g.ok) return { error: g.status === 404 || g.status === 403 ? 'gone' : explain(g) };
   const channels = (Array.isArray(ch.data) ? ch.data : []).filter((c) => c.type === 0 || c.type === 5)
     .sort((a, b) => (a.position - b.position) || (a.id < b.id ? -1 : 1)).map((c) => ({ id: c.id, name: String(c.name || ''), type: c.type }));
   const roles = (Array.isArray(ro.data) ? ro.data : []).filter((r) => r.id !== gid && !r.managed)
     .sort((a, b) => b.position - a.position).map((r) => ({ id: r.id, name: String(r.name || ''), color: r.color || 0, mentionable: !!r.mentionable }));
   const icon = /^(a_)?[0-9a-f]{32}$/.test(g.data?.icon || '') ? `/api/img/guild/${gid}/${g.data.icon}` : null;
-  const out = { at: Date.now(), name: String(g.data?.name || 'Server'), icon, channels, roles };
+  // what the bot may do in the server (@everyone + its roles), for the game picker's 'missing permission' notes
+  let perms = null;
+  if (me.ok && Array.isArray(ro.data)) { const by = new Map(ro.data.map((r) => [r.id, BigInt(r.permissions || '0')])); perms = by.get(gid) || 0n; for (const r of me.data?.roles || []) perms |= by.get(r) || 0n; }
+  const out = { at: Date.now(), name: String(g.data?.name || 'Server'), icon, channels, roles, perms };
   meta.set(gid, out);
   return out;
 }
@@ -117,9 +121,10 @@ async function manage(env, a, p, method, body, url) {
     return json({
       guild: { id: gid, name: m.name, icon: m.icon }, channel: a.guild.channel_id || null, channels: m.channels, roles: m.roles,
       games: games.map((g) => ({ ...g, last: last[g.id] || null })), updates: await recentUpdates(env, { guild: gid }, 12), failures: await failuresOf(env, { guild: gid }),
-      expires: a.link.exp, limits: { custom: LIMITS.customPerServer },
+      expires: a.link.exp, limits: { custom: LIMITS.customPerServer }, picker: await picker.view(env, gid, m, games),
     });
   }
+  if (p.startsWith('/panel') || p.startsWith('/picks') || p === '/role/make') return picker.route(env, a, p, method, body, url, (fresh) => guildMeta(env, gid, fresh));
   if (method === 'GET' && p === '/search') {
     const q = String(url.searchParams.get('q') || '').slice(0, 60);
     const games = await serverGames(env, gid), have = new Set(games.filter((g) => g.enabled).map((g) => g.id));

@@ -1,7 +1,9 @@
 // The server dashboard (/manage#t=<link from /updates web or "Your servers">): a compact grid of game tiles (real
-// icon, name, switch); a tap opens the game's sheet (channel, ping role, test, test ping, last update).
+// icon, name, switch); a tap opens the game's sheet (channel, ping role, test, test ping, last update); the game
+// picker (public/js/picker.js).
 import { $, h, api, initHeader, takeToken, gameIcon, gameArt, avatar, switchEl, segmented, openSheet, toast, ago, showError, expiryPill } from './common.js';
 import { gameTile } from './cards.js';
+import { pickerSection } from './picker.js';
 
 initHeader();
 const token = takeToken('gub-manage');
@@ -69,6 +71,15 @@ function render() {
   const channelPanel = h('div.panel', {}, h('div.panel-head', {}, h('h2', {}, 'Update channel'), h('span.muted', {}, 'Where updates go unless a game has its own channel')),
     h('div.panel-body', {}, h('div.toolbar', {}, h('div', { style: 'flex:1 1 220px;min-width:0' }, mainSel), testBtn)));
 
+  // ---- the game picker (members react to get a game's role)
+  const picker = data.picker ? pickerSection({ data, call, chName, roleName, changed: () => {
+    // "Make channel" makes it the update channel, and new channels or roles show in the menus
+    if (data.picker?.updateChannel) data.channel = data.picker.updateChannel;
+    mainSel.replaceChildren(...channelSelect(data.channel, { label: 'Update channel' }).children); mainSel.value = data.channel || '';
+    if (data.channel) warn?.remove();
+    refresh();
+  } }) : null;
+
   // ---- the games: a grid of tiles
   const search = h('input', { type: 'search', placeholder: 'Search games', 'aria-label': 'Search games', value: query });
   search.addEventListener('input', () => { query = search.value.trim().toLowerCase(); drawGames(); });
@@ -100,6 +111,16 @@ function render() {
       ch.addEventListener('change', async () => { try { await call('/game', { method: 'POST', body: { id: g.id, channel: ch.value || null } }); g.channel = ch.value || null; refresh(); toast('Channel saved'); } catch (e) { toast(e.message, true); ch.value = g.channel || ''; } });
       const ro = roleSelect(g.role, `Ping role for ${g.name}`);
       const pingBtn = h('button.btn.btn-ghost.btn-small', { type: 'button' }, 'Test ping');
+      const newRole = h('button.btn.btn-ghost.btn-small', { type: 'button', title: 'Make a role for this game and use it' }, '+ New role');
+      newRole.addEventListener('click', async () => {
+        newRole.disabled = true;
+        try {
+          const r = await call('/role/make', { method: 'POST', body: { id: g.id } });
+          data.roles = r.roles; if (r.picker) data.picker = r.picker; g.role = r.role;
+          ro.replaceChildren(...roleSelect(g.role, `Ping role for ${g.name}`).children); ro.value = g.role || '';
+          refresh(); paintPing(); toast(r.made.length ? 'Role made: ' + roleName(g.role) : 'Using ' + roleName(g.role));
+        } catch (e) { toast(e.message, true); } finally { newRole.disabled = false; }
+      });
       const pingHint = h('p.hint', {});
       const paintPing = () => { pingBtn.disabled = !g.role; pingHint.textContent = g.role ? `Test ping really mentions ${roleName(g.role)} in ${chName(g.channel || data.channel) || 'the channel'}.` : 'Pick a ping role to test it.'; };
       ro.addEventListener('change', async () => { try { await call('/game', { method: 'POST', body: { id: g.id, role: ro.value || null } }); g.role = ro.value || null; refresh(); paintPing(); toast(ro.value ? 'Ping saved' : 'No ping'); } catch (e) { toast(e.message, true); ro.value = g.role || ''; } });
@@ -111,7 +132,7 @@ function render() {
         : h('div.kv', {}, h('span.lbl', {}, 'Last update'), 'None seen yet. A game you switch on starts quietly: the next update is the first one posted.');
       const body = h('div.sheet-body', {},
         h('div.grid2', {}, h('div.field', {}, h('span.lbl', {}, 'Channel'), ch), h('div.field', {}, h('span.lbl', {}, 'Ping role'), ro)),
-        h('div', {}, h('div.btn-row', {}, test, pingBtn), pingHint),
+        h('div', {}, h('div.btn-row', {}, test, pingBtn, newRole), pingHint),
         last,
         g.problem ? h('div.kv.warn', {}, h('span.lbl', {}, 'Problem'), 'The source could not be read lately: ' + g.problem) : null,
         h('p.hint', {}, g.about));
@@ -184,7 +205,7 @@ function render() {
       h('p', {}, 'Changes save right away. Tap a game for its channel, its ping role and the tests.'),
       h('p', { style: 'margin:0' }, 'Only admins can use PatchPing in this server. Members can still get updates in their own DMs with /updates dm in their DMs with PatchPing.'))));
 
-  root.replaceChildren(head, warn || '', channelPanel, bar, grid, h('div.cols-2', {}, addPanel, side));
+  root.replaceChildren(head, warn || '', channelPanel, picker || '', bar, grid, h('div.cols-2', {}, addPanel, side));
 }
 
 load();
