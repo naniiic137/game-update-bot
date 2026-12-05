@@ -26,5 +26,5 @@ migrations_dir = "migrations"
 crons = ["*/5 * * * *"]
 
 # Optional: the website address used in the links the bot gives (default: the address Discord calls).
-# [vars]
-# SITE_URL = "https://game-update-bot.<your-subdomain>.workers.dev"
+[vars]
+SITE_URL = "https://patchping.pages.dev"

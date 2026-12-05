@@ -1,0 +1,9 @@
+# The website's address: patchping.pages.dev. A front door only: every request goes to the patchping Worker
+# (website, API, Discord's interactions), which does all the work. Deploy (Nani account): npx wrangler pages deploy (from this folder).
+name = "patchping"
+pages_build_output_dir = "./dist"
+compatibility_date = "2025-09-01"
+
+[[services]]
+binding = "SITE"
+service = "patchping"
