@@ -76,7 +76,10 @@ describe('permissions and ephemeral answers', () => {
     const w = await world();
     const r = await w.cmd('games', [], { installed: false });
     assert.match(r.json.data.content, /isn't in this server yet/);
-    assert.match(r.json.data.content, /discord\.com\/oauth2\/authorize\?client_id=/);
+    // 05/12: the invite is a button (with this server picked), no longer a raw link in the text
+    const url = r.json.data.components[0].components[0].url;
+    assert.match(url, /discord\.com\/oauth2\/authorize\?client_id=/);
+    assert.match(url, /guild_id=\d+&disable_guild_select=true/);
   });
 });
 

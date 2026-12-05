@@ -24,6 +24,9 @@ const canManage = (i) => { try { const p = BigInt(i.member?.permissions || '0');
 const installedHere = (i) => !!i.guild_id && (!i.authorizing_integration_owners || i.authorizing_integration_owners['0'] === i.guild_id);
 const optsOf = (i) => { const sub = i.data?.options?.[0]; return { sub: sub?.name, o: Object.fromEntries((sub?.options || []).map((x) => [x.name, x])) }; };
 const textChannelHere = (i) => (i.channel && TEXT.has(i.channel.type) ? i.channel_id : null) || (i.channel ? null : i.channel_id) || null;
+// the bot isn't in this server (its commands can still show here when a person added PatchPing for themselves)
+const notHere = (env, gid) => reply("**PatchPing isn't in this server yet.** A server manager can add it with the button below, then run `/updates setup` again. (You can see its commands here because PatchPing is added to your account for DMs.)",
+  { components: [{ type: 1, components: [{ type: 2, style: 5, label: 'Add PatchPing to this server', url: `${inviteUrl(env.APP_ID)}&guild_id=${gid}&disable_guild_select=true` }] }] });
 const NEED_MANAGE = 'You need the **Manage Server** permission for this.';
 
 // ---- the select menus (25 games each, at most 5): custom_id "<g|d>:<cat|own>:<n>"
@@ -77,7 +80,7 @@ export async function handleInteraction(env, i, ctx, origin) {
 
   // everything else is about a server
   if (!gid) return reply('This works in a server. Here you can use `/updates dm` (your DM updates) and `/updates help`.');
-  if (!installedHere(i)) return reply(`The bot isn't in this server yet. Ask a server manager to add it: ${inviteUrl(env.APP_ID)}`);
+  if (!installedHere(i)) return notHere(env, gid);
   if (sub === 'list') return listCommand(env, i, gid);
   if (!canManage(i)) return reply(NEED_MANAGE);
 
@@ -87,7 +90,13 @@ export async function handleInteraction(env, i, ctx, origin) {
     if (!ch || (chosen && !TEXT.has(chosen.type))) return reply('Pick a text or announcement channel.');
     defer(ctx, env, i, async (dc) => {
       const r = await dc('POST', `/channels/${ch}/messages`, { embeds: [{ title: '✅ Game updates will be posted here', description: 'Pick games with `/updates games`, or on the website with `/updates web`.', color: COLOR }], allowed_mentions: { parse: [] } });
-      if (!r.ok) return { content: `I can't post in <#${ch}>: ${explain(r)}. Give the bot **View Channel**, **Send Messages** and **Embed Links** there, then run \`/updates setup\` again.` };
+      if (!r.ok) {
+        // 05/12: the commands can show in a server where the bot USER isn't a member (added only for the person, or commands only):
+        // then every post fails as if a permission were missing. Say so plainly, with a button that adds it to this server.
+        const me = await dc('GET', `/guilds/${gid}`);
+        if (!me.ok) return notHere(env, gid).data;
+        return { content: `I can't post in <#${ch}>: ${explain(r)}. Give the bot **View Channel**, **Send Messages** and **Embed Links** there, then run \`/updates setup\` again.` };
+      }
       await ensureGuild(env, gid, ch);
       await setGuildChannel(env, gid, ch);
       const m = await gamesMessage(env, gid);
