@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Game Update Bot</title>
+<meta name="description" content="A Discord bot that posts game updates in any server: Fortnite, VALORANT, CS2, Deadlock, Minecraft, Steam games and RSS feeds. Toggle games on a simple website, or get them in your DMs.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script src="/js/theme.js"></script>
+<script type="module" src="/js/home.js"></script>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#5865f2"/><path d="M16 6.5l6.5 6.5H18v6.5h-4V13H9.5z" fill="#fff"/><rect x="9" y="21.5" width="14" height="3.2" rx="1.6" fill="#fff"/></svg><span class="brand-name">Game Update Bot</span></a>
+  <nav class="nav"><a href="/games">Games</a><a class="hide-sm" href="#commands">Commands</a><button class="icon-btn" id="theme" type="button" aria-label="Switch theme"></button></nav>
+</div></header>
+
+<main>
+  <div class="wrap hero"><div class="hero-grid">
+    <div>
+      <span class="eyebrow">Free Discord bot</span>
+      <h1>Game updates in your Discord, the moment they drop.</h1>
+      <p class="lead">Fortnite, VALORANT, CS2, Deadlock, Minecraft, League of Legends and many Steam games, plus any Steam game or RSS feed you add. Pick a channel, switch games on, done.</p>
+      <div class="cta">
+        <a class="btn btn-primary" id="invite" href="#" rel="noopener"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19.6 5.3A16.6 16.6 0 0 0 15.5 4l-.5 1a15.4 15.4 0 0 0-6 0l-.5-1a16.5 16.5 0 0 0-4.1 1.3C1.8 9.2 1.1 13 1.4 16.7A16.7 16.7 0 0 0 6.5 19.3l1-1.6a10.9 10.9 0 0 1-1.7-.8l.4-.3a11.9 11.9 0 0 0 11.6 0l.4.3c-.5.3-1.1.6-1.7.8l1 1.6a16.6 16.6 0 0 0 5.1-2.6c.4-4.3-.7-8-3-11.4zM8.7 14.5c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2zm6.6 0c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2z"/></svg>Add to Discord</a>
+        <a class="btn btn-ghost" id="userinstall" href="#" rel="noopener">Get updates in my DMs</a>
+      </div>
+      <p class="small muted">Asks for View Channels, Send Messages and Embed Links only. Pinging roles that aren't mentionable? Use <a id="invite-pings" href="#" rel="noopener">this invite</a> (adds Mention All Roles).</p>
+    </div>
+    <div class="preview" aria-label="What an update looks like in Discord">
+      <div class="msg"><div class="ava"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 6.5l6.5 6.5H18v6.5h-4V13H9.5z" fill="#fff"/><rect x="9" y="21.5" width="14" height="3.2" rx="1.6" fill="#fff"/></svg></div>
+        <div style="min-width:0;flex:1"><div class="who">Game Update Bot<span>APP</span></div>
+          <div class="embed" style="--c:#00bfff"><b>🚀 Fortnite Update Detected!</b>Fortnite 43.20 is out and ready to download!<div class="f"><div><strong>Release</strong>43.20</div><div><strong>Build (CL)</strong>61204417</div></div></div>
+        </div></div>
+      <div class="msg"><div class="ava"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 6.5l6.5 6.5H18v6.5h-4V13H9.5z" fill="#fff"/><rect x="9" y="21.5" width="14" height="3.2" rx="1.6" fill="#fff"/></svg></div>
+        <div style="min-width:0;flex:1"><div class="who">Game Update Bot<span>APP</span></div>
+          <div class="embed" style="--c:#de9b35"><b>🚀 CS2 Update Detected!</b>A new Counter-Strike 2 update is available!<div class="f"><div><strong>📰 Patch Notes</strong>Counter-Strike 2 Update</div></div></div>
+        </div></div>
+    </div>
+  </div></div>
+
+  <section><div class="wrap">
+    <div class="section-head"><h2>Three steps</h2><p class="muted">No account, no sign-in. Everything is set up from Discord, or from a private link the bot gives you.</p></div>
+    <div class="grid-3">
+      <div class="card"><div class="step-n">1</div><h3>Add the bot</h3><p>Invite it to your server with the button above. It works in as many servers as you like.</p></div>
+      <div class="card"><div class="step-n">2</div><h3>Pick a channel</h3><p>Run <code>/updates setup</code> in the channel where updates should go (or pick another).</p></div>
+      <div class="card"><div class="step-n">3</div><h3>Switch games on</h3><p>Use <code>/updates games</code>, or <code>/updates web</code> for a private page with switches for every game.</p></div>
+    </div>
+  </div></section>
+
+  <section><div class="wrap">
+    <div class="section-head"><h2>Games ready to follow</h2><p class="muted">Each one reads an official, public source. Not listed? Add any Steam game or RSS feed with <code>/updates add</code>. <a href="/games">See where each update comes from</a>.</p></div>
+    <div class="chips" id="chips"><span class="muted small">Loading the games…</span></div>
+  </div></section>
+
+  <section><div class="wrap">
+    <div class="section-head"><h2>Made for groups of friends and big servers</h2></div>
+    <div class="grid-3">
+      <div class="card"><h3>Any server, any channel</h3><p>One channel for everything, or a channel per game. Mention a role when your favourite game updates.</p></div>
+      <div class="card"><h3>Updates in your DMs</h3><p><code>/updates dm</code> sends the games you pick straight to you, even from servers you don't manage.</p></div>
+      <div class="card"><h3>Never twice, never spam</h3><p>Each update is posted once. A new game starts quietly: only what comes next is announced.</p></div>
+    </div>
+  </div></section>
+
+  <section id="commands"><div class="wrap">
+    <div class="section-head"><h2>Commands</h2><p class="muted">Everything is under one command: <code>/updates</code>. Answers are only visible to you.</p></div>
+    <table class="cmds"><tbody>
+      <tr><td><code>/updates setup</code><span class="who-tag">Manage Server</span></td><td>Pick the channel where updates are posted (this channel by default).</td></tr>
+      <tr><td><code>/updates games</code><span class="who-tag">Manage Server</span></td><td>Turn games on or off with a menu.</td></tr>
+      <tr><td><code>/updates add</code><span class="who-tag">Manage Server</span></td><td>Add any Steam game (search by name) or an RSS / Atom feed.</td></tr>
+      <tr><td><code>/updates channel</code><span class="who-tag">Manage Server</span></td><td>Give one game its own channel.</td></tr>
+      <tr><td><code>/updates ping</code><span class="who-tag">Manage Server</span></td><td>Mention a role when a game updates.</td></tr>
+      <tr><td><code>/updates test</code><span class="who-tag">Manage Server</span></td><td>Send a test message.</td></tr>
+      <tr><td><code>/updates web</code><span class="who-tag">Manage Server</span></td><td>A private 30-minute link to manage the server on this website.</td></tr>
+      <tr><td><code>/updates list</code><span class="who-tag">Everyone</span></td><td>What this server follows, and where it goes.</td></tr>
+      <tr><td><code>/updates dm</code><span class="who-tag">Everyone</span></td><td>Pick games to get in your DMs, with a private page to switch them.</td></tr>
+      <tr><td><code>/updates help</code><span class="who-tag">Everyone</span></td><td>A short guide.</td></tr>
+    </tbody></table>
+  </div></section>
+</main>
+
+<footer><div class="wrap">Game Update Bot · Not affiliated with Epic Games, Riot Games, Valve, Mojang or any game publisher. Game names belong to their owners.</div></footer>
+</body>
+</html>

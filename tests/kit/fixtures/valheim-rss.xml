@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Generated on Sat, 05 Dec 2026 12:31:30 -0800 -->
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <atom:link href="https://store.steampowered.com/news/app/892970/" rel="self" type="application/rss+xml" />
+    <title>892970 RSS Feed</title>
+    <link><![CDATA[https://store.steampowered.com/news/app/892970/]]></link>
+    <description><![CDATA[Events and Announcements for 892970]]></description>
+    <language>en-us</language>
+    <generator>Steam News RSS</generator>
+    <item>
+      <title>Hotfix 1.0.32</title>
+      <description>We've noticed some issues with alt-biomes, where Peaceful Meadows suddenly turned into Dark Meadows. This was obviously not ideal, so this hotfix should put things back the way they were.&lt;br&gt;&lt;br&gt;&lt;b&gt;Please note: This patch is network compatibl</description>
+      <link><![CDATA[https://store.steampowered.com/news/app/892970/view/694278903563291153]]></link>
+      <pubDate>Mon, 30 Nov 2026 14:52:30 +0000</pubDate>
+      <guid isPermaLink="true">https://store.steampowered.com/news/app/892970/view/694278903563291153</guid>
+    </item>
+    <item>
+      <title>Hotfix 1.0.31</title>
+      <description>Hello vikings!&lt;br&gt;&lt;br&gt;Unfortunately yesterday's patch made two achievements unable to be unlocked, so we have a hotfix for you today to get that sorted. We also just wanted to let you know that we're not done with the adjustments to the Forge of Po</description>
+      <link><![CDATA[https://store.steampowered.com/news/app/892970/view/694278903563289240]]></link>
+      <pubDate>Thu, 26 Nov 2026 14:06:26 +0000</pubDate>
+      <guid isPermaLink="true">https://store.steampowered.com/news/app/892970/view/694278903563289240</guid>
+    </item>
+    <item>
+      <title>Vote For Valheim in the Steam Awards!</title>
+      <description>We hope you would like to do us the honour of nominating us in this year's Steam Awards!&lt;br&gt;&lt;br&gt;You are, as always, free and encouraged to nominate us for whichever categories you want, but we would like to direct some special attention to the Bett</description>
+      <link><![CDATA[https://store.steampowered.com/news/app/892970/view/694278903563288630]]></link>
+      <pubDate>Wed, 25 Nov 2026 12:51:30 +0000</pubDate>
+      <guid isPermaLink="true">https://store.steampowered.com/news/app/892970/view/694278903563288630</guid>
+      <enclosure url="https://clan.fastly.steamstatic.com/images/33695701/38c5f0ec0d1de2ca3cae4511f2f4c044ca906176.png" length="0" type="image/png" />
+    </item>
+    <item>
+      <title>Patch 1.0.30</title>
+      <description>It's time for a patch! This one features a bunch of fixes and improvements, including some long-awaited tweaks to the Forge of Potential. Please let us know what you think, and stay safe out there in the tenth world!&lt;br&gt;&lt;br&gt;&lt;b&gt;Please note: Th</description>
+      <link><![CDATA[https://store.steampowered.com/news/app/892970/view/694278837121319113]]></link>
+      <pubDate>Wed, 25 Nov 2026 09:49:30 +0000</pubDate>
+      <guid isPermaLink="true">https://store.steampowered.com/news/app/892970/view/694278837121319113</guid>
+    </item>
+  </channel>
+</rss>

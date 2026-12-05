@@ -1,0 +1,13 @@
+{
+  "name": "game-update-bot",
+  "version": "4.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A multi-server Discord bot that posts game updates (Fortnite, VALORANT, CS2, Deadlock, Steam games, RSS feeds) on Cloudflare Workers + D1.",
+  "scripts": {
+    "test": "node --test --test-concurrency=2",
+    "dev": "node scripts/dev.mjs",
+    "check-site": "node scripts/check-site.mjs"
+  },
+  "engines": { "node": ">=22.13" }
+}

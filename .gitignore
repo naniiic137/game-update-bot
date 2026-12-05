@@ -3,5 +3,12 @@ venv/
 __pycache__/
 *.pyc
 
-# Bot state lives on the "state" branch (written by the workflow)
+# Old bot: its state lives on the "state" branch (written by the workflow)
 version_data.json
+
+# Worker: local files and secrets (never committed)
+node_modules/
+.wrangler/
+.dev.vars
+SECRETS.txt
+import*.sql

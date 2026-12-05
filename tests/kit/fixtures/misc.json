@@ -1,0 +1,72 @@
+{
+ "storesearch_valheim": {
+  "total": 2,
+  "items": [
+   {
+    "type": "app",
+    "name": "Valheim",
+    "id": 892970,
+    "price": {
+     "currency": "USD",
+     "initial": 2999,
+     "final": 2999
+    },
+    "tiny_image": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/892970/cc4520a33c5a7c4d9d8df5f48598c0817d781514/capsule_231x87.jpg?t=1791544831",
+    "metascore": "89",
+    "platforms": {
+     "windows": true,
+     "mac": true,
+     "linux": true
+    },
+    "streamingvideo": false,
+    "controller_support": "full"
+   },
+   {
+    "type": "app",
+    "name": "Valheim Soundtrack",
+    "id": 1620250,
+    "price": {
+     "currency": "USD",
+     "initial": 799,
+     "final": 799
+    },
+    "tiny_image": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1620250/capsule_231x87.jpg?t=1716460804",
+    "metascore": "",
+    "platforms": {
+     "windows": true,
+     "mac": true,
+     "linux": true
+    },
+    "streamingvideo": false
+   }
+  ]
+ },
+ "appdetails_892970": {
+  "892970": {
+   "success": true,
+   "data": {
+    "type": "game",
+    "name": "Valheim",
+    "steam_appid": 892970,
+    "header_image": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/892970/df65cafab20dae97a243c7cc988e8bf959e4b906/header.jpg?t=1791544831"
+   }
+  }
+ },
+ "fortnite_news": {
+  "status": 200,
+  "data": {
+   "motds": [
+    {
+     "id": "2335782efe085af1bcafb69d119d5b12",
+     "title": "TWINDRILL DIVA Music Pass",
+     "body": "Virtual Diva Kasane Teto takes the stage! TWINDRILL DIVA Music Pass holders get access to the Kasane Teto Outfit, Back Bling, Emote, and more. Dive into Festival to start unlocking rewards!"
+    },
+    {
+     "id": "b3f5c6b677e48e4a93b7694dcda5c5c4",
+     "title": "A$AP Rocky Outfits",
+     "body": "Don't Be Dumb. Drop into Lord Flacko Jodye's dimension with reactive Outfits that react to beats and get fly."
+    }
+   ]
+  }
+ }
+}

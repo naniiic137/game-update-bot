@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Game Catalogue · Game Update Bot</title>
+<meta name="description" content="Every game Game Update Bot can follow, and the official public source each update comes from.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script src="/js/theme.js"></script>
+<script type="module" src="/js/games.js"></script>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#5865f2"/><path d="M16 6.5l6.5 6.5H18v6.5h-4V13H9.5z" fill="#fff"/><rect x="9" y="21.5" width="14" height="3.2" rx="1.6" fill="#fff"/></svg><span class="brand-name">Game Update Bot</span></a>
+  <nav class="nav"><a href="/games" aria-current="page">Games</a><a class="hide-sm" href="/#commands">Commands</a><button class="icon-btn" id="theme" type="button" aria-label="Switch theme"></button></nav>
+</div></header>
+<main class="wrap app">
+  <div class="section-head">
+    <h1>Game catalogue</h1>
+    <p class="muted">Ready to switch on with <code>/updates games</code> or on your server's page. Each game reads one official, public source, once for every server following it.</p>
+  </div>
+  <div class="toolbar" style="margin-bottom:14px"><input type="search" id="q" placeholder="Search games" aria-label="Search games"></div>
+  <div class="games-grid" id="grid"><div class="muted">Loading…</div></div>
+  <section>
+    <div class="card">
+      <h2 style="font-size:1.2rem">Your game isn't here?</h2>
+      <p>Add it yourself: <code>/updates add steam:</code> and start typing its name to search Steam (patch notes only, or all official news), or <code>/updates add feed:</code> with any RSS / Atom link (a studio blog, a patch notes feed). You can do the same on your server's page.</p>
+      <p class="small">Not available: games whose updates are only on a web page or behind a key, like Genshin Impact, Minecraft Bedrock or GTA Online. Overwatch 2, Warframe, Destiny 2 and Path of Exile 2 are on Steam but don't post patch notes there: add them with "All official news" to get their Steam announcements.</p>
+    </div>
+  </section>
+</main>
+<footer><div class="wrap">Game Update Bot · Not affiliated with any game publisher. Game names belong to their owners.</div></footer>
+</body>
+</html>

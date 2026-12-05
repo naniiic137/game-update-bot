@@ -1,0 +1,30 @@
+# Game Update Bot on Cloudflare Workers (free plan): the bot, its website and its cron, with a D1 database.
+# Secrets are never in this file. Set them with `npx wrangler secret put <NAME>`:
+#   DISCORD_TOKEN        the bot token (Developer Portal > Bot)
+#   DISCORD_PUBLIC_KEY   the application's public key (Developer Portal > General Information)
+#   APP_ID               the application id (Developer Portal > General Information)
+#   LINK_SECRET          a long random string (at least 32 characters) that signs the website links
+name = "game-update-bot"
+main = "src/worker.js"
+compatibility_date = "2025-09-01"
+
+# the website (public/); the code only runs for the API, Discord's interactions and the health check
+[assets]
+directory = "./public"
+binding = "ASSETS"
+html_handling = "auto-trailing-slash"
+run_worker_first = ["/api/*", "/interactions", "/health"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "game-update-bot"
+database_id = "REPLACE_WITH_THE_ID_FROM_wrangler_d1_create"
+migrations_dir = "migrations"
+
+# every 5 minutes: read the games that are due (each one every 15 minutes) and send what is queued
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Optional: the website address used in the links the bot gives (default: the address Discord calls).
+# [vars]
+# SITE_URL = "https://game-update-bot.<your-subdomain>.workers.dev"
