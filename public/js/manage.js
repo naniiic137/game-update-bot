@@ -55,6 +55,28 @@ async function sendTest(btn, body) {
   } catch (e) { toast(e.message, true); } finally { setTimeout(() => { btn.disabled = false; }, 1500); }
 }
 
+// "Re-send latest" (06/12): each game's last update again, marked as old (POST /api/manage/latest, like /updates latest)
+let resendPing = false;
+const names = (list) => list.join(', ');
+function latestText(r) {
+  const parts = [];
+  const when = (x) => (x.at ? ` (${x.how === 'before' ? 'already out ' : 'dropped '}${ago(x.at)})` : '');
+  parts.push(r.sent.length ? `Re-sent ${r.sent.length} update${r.sent.length === 1 ? '' : 's'}, marked as old: ${r.sent.map((x) => x.name + when(x)).join(', ')}${r.ping ? '' : ' · no ping'}.` : 'Nothing was re-sent.');
+  if (r.none.length) parts.push(`No update seen yet for ${names(r.none)}.`);
+  if (r.unread.length) parts.push(`Couldn't read ${names(r.unread)} right now.`);
+  if (r.noChannel.length) parts.push(`No update channel for ${names(r.noChannel)}.`);
+  if (r.failed.length) parts.push(`Couldn't post ${r.failed.map((f) => `${f.name} in ${chName(f.channel) || 'its channel'}`).join(', ')}: ${r.failed[0].error}.`);
+  if (r.later.length) parts.push(`Not sent this time: ${names(r.later)}. Try again in a minute.`);
+  return parts.join(' ');
+}
+async function resendLatest(btn, id = null) {
+  btn.disabled = true;
+  try {
+    const r = await call('/latest', { method: 'POST', body: { ...(id ? { id } : {}), ping: resendPing } });
+    toast(latestText(r), !r.sent.length || r.failed.length > 0);
+  } catch (e) { toast(e.message, true); } finally { setTimeout(() => { btn.disabled = false; }, 1500); }
+}
+
 function render() {
   const statsEl = h('div.stats', {}, ...stats());
   const head = h('div.app-head', {}, avatar(data.guild.icon, data.guild.name), h('div', {}, h('h1', {}, data.guild.name), h('div.sub', {}, 'Game updates for this server'), statsEl), expiryPill(data.expires, AGAIN));
@@ -68,8 +90,14 @@ function render() {
   });
   const testBtn = h('button.btn.btn-ghost', { type: 'button' }, 'Send a test');
   testBtn.addEventListener('click', () => sendTest(testBtn, {}));
+  const resendAll = h('button.btn.btn-ghost.btn-small', { type: 'button' }, 'Re-send all latest');
+  resendAll.addEventListener('click', () => resendLatest(resendAll));
+  const pingSw = switchEl(resendPing, 'Ping the game roles when re-sending', async (on) => { resendPing = on; });
+  const resendRow = h('div.opt-row', { style: 'margin-top:10px;flex-wrap:wrap' },
+    h('div', { style: 'min-width:0;flex:1 1 220px' }, h('div.opt-name', {}, 'Re-send the latest updates'), h('p.hint', {}, "Each game's last update again, in its channel, marked as old. Once a minute.")),
+    h('div.toolbar', {}, h('span.small.muted', {}, 'Ping'), pingSw, resendAll));
   const channelPanel = h('div.panel', {}, h('div.panel-head', {}, h('h2', {}, 'Update channel'), h('span.muted', {}, 'Where updates go unless a game has its own channel')),
-    h('div.panel-body', {}, h('div.toolbar', {}, h('div', { style: 'flex:1 1 220px;min-width:0' }, mainSel), testBtn)));
+    h('div.panel-body', {}, h('div.toolbar', {}, h('div', { style: 'flex:1 1 220px;min-width:0' }, mainSel), testBtn), resendRow));
 
   // ---- the game picker (members react to get a game's role)
   const picker = data.picker ? pickerSection({ data, call, chName, roleName, changed: () => {
@@ -128,11 +156,15 @@ function render() {
       test.addEventListener('click', () => sendTest(test, { id: g.id }));
       pingBtn.addEventListener('click', () => sendTest(pingBtn, { id: g.id, ping: true }));
       paintPing();
+      const again = h('button.btn.btn-ghost.btn-small', { type: 'button' }, 'Re-send latest'); // a game that is off: the answer says so
+      again.addEventListener('click', () => resendLatest(again, g.id));
+      const againHint = h('p.hint', {}, `Posts its last update again in ${chName(g.channel || data.channel) || 'its channel'}, marked as old, ${resendPing ? 'with its ping' : 'without a ping (the Ping switch by Re-send all latest adds it)'}.`);
       const last = g.last ? h('div.kv', {}, h('span.lbl', {}, 'Last update'), g.last.url ? h('a', { href: g.last.url, target: '_blank', rel: 'noopener noreferrer' }, g.last.title) : g.last.title, ' · ', ago(g.last.at))
         : h('div.kv', {}, h('span.lbl', {}, 'Last update'), 'None seen yet. A game you switch on starts quietly: the next update is the first one posted.');
       const body = h('div.sheet-body', {},
         h('div.grid2', {}, h('div.field', {}, h('span.lbl', {}, 'Channel'), ch), h('div.field', {}, h('span.lbl', {}, 'Ping role'), ro)),
         h('div', {}, h('div.btn-row', {}, test, pingBtn, newRole), pingHint),
+        h('div', {}, h('div.btn-row', {}, again), againHint),
         last,
         g.problem ? h('div.kv.warn', {}, h('span.lbl', {}, 'Problem'), 'The source could not be read lately: ' + g.problem) : null,
         h('p.hint', {}, g.about));

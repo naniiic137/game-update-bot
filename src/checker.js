@@ -18,6 +18,7 @@ import { makeDiscord, explain, GONE_CHANNEL, MISSING_ACCESS, MISSING_PERMS, CANN
 import { failureStmt, LIMITS } from './store.js';
 import { BY_ID } from './catalog.js';
 import { siteOf } from './site.js';
+import { postOf, recordStmt } from './latest.js';
 import { parse, httpUrl, MINUTE, HOUR, DAY } from './util.js';
 
 export const RUN = {
@@ -73,6 +74,7 @@ export async function checkSources(env, now, net, sum) {
     const seenList = parse(row.seen, []), seen = new Set(seenList);
     const d = k.diff(prev, snap, cfg, seen, now);
     const src = { ...(BY_ID.get(row.id) || {}), id: row.id, name: row.name, kind: row.kind, cfg };
+    let last = null; // the newest update of this read (events come oldest first): kept for /updates latest
     for (const ev of d.events) {
       let info = ev.info;
       if (k.enrich) { try { info = await k.enrich(info, net); } catch { /* flavour text only */ } }
@@ -81,7 +83,9 @@ export async function checkSources(env, now, net, sum) {
       st.push(env.DB.prepare(FAN_CHANNELS).bind(row.id, ev.key, now));
       st.push(env.DB.prepare(FAN_DMS).bind(row.id, ev.key, now));
       sum.events.push({ id: row.id, key: ev.key });
+      last = postOf(src, ev.key, info, embed, now);
     }
+    if (last) st.push(recordStmt(env, row.id, last));
     const nextSeen = [...seenList, ...d.seenAdd.filter((x, i, a) => !seen.has(x) && a.indexOf(x) === i)].slice(-LIMITS.seenKept);
     st.push(env.DB.prepare('UPDATE sources SET state = ?2, seen = ?3, primed = 1, next_check = ?4, last_check = ?5, last_change = CASE WHEN ?6 THEN ?5 ELSE last_change END, fails = 0, last_error = NULL WHERE id = ?1')
       .bind(row.id, d.state ? JSON.stringify(d.state) : row.state, JSON.stringify(nextSeen), now + RUN.every, now, d.events.length ? 1 : 0));

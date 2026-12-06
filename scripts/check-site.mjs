@@ -140,6 +140,16 @@ try {
       })()`);
       if (!(lock.before === 'false' && lock.after === 'true' && lock.saved === true && lock.preview)) problems.push('picker lock switch: ' + JSON.stringify(lock));
       console.log(`picker lock: ${lock.before} -> ${lock.after}, saved ${lock.saved}, preview ${lock.preview}`);
+      // "Re-send all latest" (06/12): posts each game's last update again and says what it did
+      const again = await evaluate(`(async () => {
+        document.querySelector('.toast')?.remove(); // the lock's own toast
+        const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Re-send all latest'); b.click();
+        for (let n = 0; n < 60 && !document.querySelector('.toast'); n++) await new Promise((r) => setTimeout(r, 50));
+        const t = document.querySelector('.toast');
+        return { text: t?.textContent || null, bad: !!t?.classList.contains('bad') };
+      })()`);
+      if (!again.text || again.bad || !/^Re-sent \d+ updates?, marked as old: /.test(again.text)) problems.push('re-send all latest: ' + JSON.stringify(again));
+      console.log(`re-send all latest: ${again.text}`);
       await sleep(200);
       await shot('manage-390-light-picker-locked', false);
     }
@@ -149,7 +159,7 @@ try {
       const d = document.querySelector('dialog.sheet[open]');
       return d ? { selects: d.querySelectorAll('select').length, buttons: [...d.querySelectorAll('button')].map((b) => b.textContent.trim()).filter(Boolean), art: !!d.querySelector('.art img'), sw: document.documentElement.scrollWidth, w: innerWidth } : null;
     })()`);
-    if (!sheet || sheet.selects !== 2 || !sheet.buttons.includes('Send test') || !sheet.buttons.includes('Test ping') || !sheet.art || sheet.sw > sheet.w) problems.push(`sheet ${width}: ` + JSON.stringify(sheet));
+    if (!sheet || sheet.selects !== 2 || !sheet.buttons.includes('Send test') || !sheet.buttons.includes('Test ping') || !sheet.buttons.includes('Re-send latest') || !sheet.art || sheet.sw > sheet.w) problems.push(`sheet ${width}: ` + JSON.stringify(sheet));
     await sleep(250);
     await shot(`manage-${width}-${scheme}-sheet`, false);
   }

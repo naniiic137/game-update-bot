@@ -4,7 +4,8 @@
 // 05/12: admins only in servers. default_member_permissions = Manage Server (32): members without it don't even see
 // /updates in a server (Administrators always do). A server owner can change that in Server Settings > Integrations >
 // PatchPing, but the bot checks Manage Server / Administrator itself on every command, menu, button and autocomplete
-// in a server anyway (src/interactions.js). In DMs with the bot, everyone can use /updates dm, test where:dm and help.
+// in a server anyway (src/interactions.js). In DMs with the bot, everyone can use /updates dm, test where:dm, latest
+// (their DM games) and help.
 // The game picker's staff role may use /updates picks (shown to them only if the owner allows it in Integrations).
 const TEXT_CHANNELS = [0, 5]; // text, announcement
 const game = (required = false, description = 'The game') => ({ type: 3, name: 'game', description, required, autocomplete: true });
@@ -46,6 +47,14 @@ export const COMMAND = {
         { type: 5, name: 'ping', description: "True: really mention the game's ping role in the test" },
         { type: 3, name: 'where', description: 'Where to send it (default: the update channel)',
           choices: [{ name: 'The update channel', value: 'channel' }, { name: 'My DMs (a test DM to you)', value: 'dm' }] },
+      ] },
+    // 06/12: each game's latest update again, marked as old (in DMs: the person's DM games, to their DMs)
+    { type: 1, name: 'latest', description: "Re-send each game's latest update, marked as old (no ping unless asked)",
+      options: [
+        game(false, 'Only this game (empty = every game that is on)'),
+        { type: 5, name: 'ping', description: "True: mention the games' ping roles, like a real update (default: no ping)" },
+        { type: 3, name: 'where', description: "Where to post (default: each game's update channel)",
+          choices: [{ name: "Each game's update channel", value: 'channels' }, { name: 'Here (this channel)', value: 'here' }] },
       ] },
     { type: 1, name: 'panel', description: 'Post or update the game picker: members react to get pinged for their games',
       options: [

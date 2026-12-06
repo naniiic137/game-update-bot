@@ -5,7 +5,8 @@
 //   in a server  only people with Manage Server or Administrator, for EVERY command, menu, button and autocomplete.
 //                (/updates is registered with default_member_permissions = Manage Server, so members don't even see it;
 //                if a server owner shows it to others in Server Settings > Integrations, this check still says no.)
-//   in DMs       everyone: /updates dm (their own DM updates), /updates test where:dm (a test DM) and /updates help.
+//   in DMs       everyone: /updates dm (their own DM updates), /updates test where:dm (a test DM), /updates latest
+//                (the latest update of each of their DM games, again) and /updates help.
 //   the game picker's staff role (05/12) may also use /updates picks (a member's picks), and nothing else.
 import { makeDiscord, editOriginal, explain, CANNOT_DM } from './discord.js';
 import { ALL, makeIo, panelConfig, getPanel, savePanel, postPanel, refreshPanel, forgetSomewhere, makeChannel, makeRoles, getPicks, setPicksSomewhere, repairSomewhere, repairText, permsHelp, missingOf, LOCK_GRACE, isLocked, setDmFor } from './panel.js';
@@ -13,8 +14,9 @@ import { parseEmoji } from './emoji.js';
 import { makeNet, steamSearch } from './sources.js';
 import { testEmbed, GENERIC_TEST, DM_TEST_TEXT, GENERIC_DM_TEST } from './embeds.js';
 import { makeLink, LINK_MINUTES } from './links.js';
+import { LATEST, planServer, planDm, resend, summaryText } from './latest.js';
 import { BY_ID, BY_APPID, CATALOG } from './catalog.js';
-import { PERMS, inviteUrl, userInstallUrl, siteOf } from './site.js';
+import { PERMS, PERM_NAMES, inviteUrl, userInstallUrl, siteOf } from './site.js';
 import {
   ensureGuild, getGuild, setGuildChannel, serverGames, setSub, setEnabledMany, customCount, addGame, getSource,
   ensureDmUser, userGames, setDm, setDmMany, failuresOf, cooldown, LIMITS,
@@ -108,11 +110,13 @@ export async function handleInteraction(env, i, ctx, origin) {
   if (sub === 'help') return reply(HELP(env));
   if (sub === 'dm') return dmCommand(env, i, o, uid, gid, site);
   if (sub === 'test' && o.where?.value === 'dm') return dmTestCommand(env, i, ctx, o, uid, gid, site);
+  if (sub === 'latest' && !gid) return latestDm(env, i, ctx, o, uid, site);
 
   // everything else is about a server
-  if (!gid) return reply('This works in a server, for its admins. Here you can use `/updates dm` (your DM updates), `/updates test where:dm` (a test DM) and `/updates help`.');
+  if (!gid) return reply('This works in a server, for its admins. Here you can use `/updates dm` (your DM updates), `/updates test where:dm` (a test DM), `/updates latest` (the latest update of your DM games, again) and `/updates help`.');
   if (!installedHere(i)) return notHere(env, gid);
   if (sub === 'list') return listCommand(env, i, gid);
+  if (sub === 'latest') return latestCommand(env, i, ctx, o, gid, site);
 
   if (sub === 'setup' && o.create?.value) return setupCreate(env, i, ctx, o, gid);
   if (sub === 'panel') return panelCommand(env, i, ctx, o, gid);
@@ -429,6 +433,31 @@ export async function postTest(env, dc, { gid, target, src, role = null, site = 
   return { ok: true, pinged: ping, pingNote: note || (() => '') };
 }
 
+// ---- /updates latest (06/12): each game's latest update again, marked as old (src/latest.js). No ping unless
+// ping:True; where:here = all in this channel instead of each game's update channel. One per server a minute.
+async function latestCommand(env, i, ctx, o, gid, site) {
+  const where = o.where?.value === 'here' ? 'here' : 'channels', ping = !!o.ping?.value;
+  const here = where === 'here' ? textChannelHere(i) : null;
+  if (where === 'here') {
+    if (!here) return reply('Use `where:here` in a text or announcement channel.');
+    const miss = missingOf(appPerms(i), ['VIEW_CHANNEL', 'SEND_MESSAGES', 'EMBED_LINKS']);
+    if (miss.length) return reply(`I can't post in this channel: PatchPing is missing ${miss.map((n) => `**${PERM_NAMES[n] || n}**`).join(', ')} here. Give it to PatchPing in this channel's settings, or leave out \`where:here\` to use each game's update channel.`);
+  }
+  const plan = await planServer(env, gid, { game: o.game?.value || null, where, here, ping });
+  if (plan.error) return reply(plan.error);
+  if (!(await cooldown(env, 'latest:' + gid, LATEST.gap))) return reply(`One re-send a minute per server, please (it posts a message per game). Try again in a minute.`);
+  defer(ctx, env, i, async (dc) => ({ content: summaryText(await resend(env, dc, plan.items, { site }), { ping, where }) }));
+  return DEFERRED;
+}
+// in DMs with PatchPing: the person's DM games, to their DMs
+async function latestDm(env, i, ctx, o, uid, site) {
+  const plan = await planDm(env, uid, { game: o.game?.value || null });
+  if (plan.error) return reply(plan.error);
+  if (!(await cooldown(env, 'latest:u:' + uid, LATEST.gap))) return reply('One re-send a minute, please. Try again in a minute.');
+  defer(ctx, env, i, async (dc) => ({ content: summaryText(await resend(env, dc, plan.items, { dm: uid, site }), { dm: true }) }));
+  return DEFERRED;
+}
+
 // ---- a test DM to the person who asks (/updates test where:dm, the "Send me a test DM" button, the personal page)
 async function dmTestCommand(env, i, ctx, o, uid, gid, site) {
   let src = null;
@@ -556,7 +585,7 @@ async function autocomplete(env, i) {
   }
   if (focused?.name === 'game') {
     const uid = userOf(i), gid = i.guild_id || null;
-    const mine = sub === 'dm' || (sub === 'test' && o.where?.value === 'dm');
+    const mine = sub === 'dm' || (sub === 'test' && o.where?.value === 'dm') || (sub === 'latest' && !gid);
     const games = mine ? await userGames(env, uid, gid) : gid ? await serverGames(env, gid) : [];
     const list = games.filter((g) => !q || g.name.toLowerCase().includes(q) || g.id.includes(q) || (g.short || '').toLowerCase().includes(q))
       .sort((a, b) => (b.enabled - a.enabled) || a.name.localeCompare(b.name))
@@ -568,16 +597,17 @@ async function autocomplete(env, i) {
 }
 
 const HELP = (env) => [
-  '**PatchPing** posts a message when a game gets an update: Fortnite, VALORANT, CS2, Deadlock, Minecraft, League of Legends, Roblox, many Steam games, and any Steam game or RSS / Atom feed you add.',
+  '**PatchPing** posts a message when a game gets an update: Fortnite, VALORANT, CS2, Deadlock, Minecraft, League of Legends, Roblox, many Steam games, and any Steam game or feed you add.',
   '',
-  "**In a server, PatchPing is for its admins** (Manage Server or Administrator): other members don't see `/updates`, and the bot answers no one else. A server owner can change who sees the command in **Server Settings → Integrations → PatchPing**; the settings still need Manage Server.",
-  '`/updates setup` pick the channel (`create:True` makes a #game-updates channel where members read and react, never type) · `/updates games` turn games on or off · `/updates add` add any Steam game or a feed',
-  "`/updates channel` a game's own channel · `/updates ping` mention a role (`make:True` makes one) · `/updates web` manage it all on the website",
-  `**Game picker:** \`/updates panel\` posts a message where members react to get a game's role (it makes the roles). Picking every game = **All games**. \`lock:on\` = members pick once (${LOCK_GRACE / MINUTE} minutes), then only staff change it with \`/updates picks\`. \`dm:on\` adds a 📩 reaction: their games in DMs too. \`repair:True\` makes members' roles match their picks.`,
-  "`/updates test` a test message: `ping:True` really mentions the game's role, `where:dm` sends you a test DM · `/updates list` what this server follows",
+  "**In a server, PatchPing is for its admins** (Manage Server or Administrator): members don't see `/updates` and the bot answers no one else (**Server Settings → Integrations → PatchPing** changes who sees it, not who may use it).",
+  '`/updates setup` pick the channel (`create:True` makes a #game-updates channel: members read and react) · `/updates games` turn games on or off · `/updates add` add any Steam game or a feed',
+  "`/updates channel` a game's own channel · `/updates ping` mention a role (`make:True` makes one) · `/updates web` the website dashboard",
+  `**Game picker:** \`/updates panel\` posts a message: members react to get a game's role (it makes the roles). Picking every game = **All games**. \`lock:on\` = members pick once (${LOCK_GRACE / MINUTE} min), then only staff, with \`/updates picks\`. \`dm:on\` adds a 📩 reaction: their games in DMs too. \`repair:True\` makes members' roles match their picks.`,
+  "`/updates test` a test message (`ping:True` mentions the game's role, `where:dm` a test DM to you) · `/updates list` what this server follows",
+  "`/updates latest` re-sends each game's latest update, marked as old (`ping:True` pings, `where:here` posts here)",
   '',
-  '**For everyone:** `/games` in a server picks your games there (their roles, the same as reacting on the game picker; `DM me my games` too). `/games` in your DMs with PatchPing = your DM games.',
-  '**Your own DMs** (anyone, in your DMs with PatchPing): `/updates dm` or `/games` pick games · `/updates test where:dm` check that DMs reach you',
+  '**For everyone:** `/games` in a server picks your games there (their roles, like reacting on the game picker; `DM me my games` too). `/games` in your DMs = your DM games.',
+  '**In your DMs with PatchPing** (anyone): `/updates dm` or `/games` pick games · `/updates test where:dm` check that DMs reach you · `/updates latest` their latest updates again',
   '',
-  `Add the bot to another server (or add it again here to give it the game picker's permissions: Manage Roles, Manage Channels, Add Reactions, Manage Messages, Read Message History): ${inviteUrl(env.APP_ID)}`,
+  `Add the bot to another server, or again here for the game picker's permissions (Manage Roles, Manage Channels, Add Reactions, Manage Messages, Read Message History): ${inviteUrl(env.APP_ID)}`,
 ].join('\n');

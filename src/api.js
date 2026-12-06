@@ -16,6 +16,7 @@ import { json, ID } from './util.js';
 import { TEST_GAP, postTest, sendTestDm, sourceFor } from './interactions.js';
 import { authOn, handleSession } from './auth.js';
 import { picker } from './api-picker.js';
+import { LATEST, planServer, resend } from './latest.js';
 
 const META_TTL = 60000, meta = new Map(); // a server's channels and roles, kept a minute per Worker instance
 
@@ -183,6 +184,15 @@ async function manage(env, a, p, method, body, url) {
     const r = await postTest(env, makeDiscord(env), { gid, target, src, role: body.ping ? gm.role : null, testPing: !!body.ping, site: siteOf(env, url.origin) });
     if (!r.ok) return json({ error: `The test couldn't be posted: ${r.error}.` }, 502);
     return json({ ok: true, channel: target, pinged: r.pinged || null, note: body.ping ? r.pingNote(gm.name).replace(/<@&\d+>/g, 'the role').replace(/\*\*/g, '').replace(/`/g, '') : null });
+  }
+  if (p === '/latest') { // { id?, ping? }: "Re-send latest" (one game) / "Re-send all latest", like /updates latest
+    if (body.id != null && typeof body.id !== 'string') return json({ error: 'Unknown game.' }, 404);
+    const plan = await planServer(env, gid, { game: body.id || null, ping: body.ping === true });
+    if (plan.error) return json({ error: plan.error.replace(/\*\*/g, '').replace(/`/g, '') }, body.id && /Pick a game/.test(plan.error) ? 404 : 400);
+    if (!(await cooldown(env, 'latest:' + gid, LATEST.gap))) return json({ error: 'One re-send a minute per server, please. Try again in a minute.' }, 429);
+    const r = await resend(env, makeDiscord(env), plan.items, { site: siteOf(env, url.origin) });
+    return json({ ok: true, ping: body.ping === true, sent: r.sent.map(({ id, name, channel, at, how, pinged }) => ({ id, name, channel, at, how, pinged: pinged.length > 0 })),
+      none: r.none, unread: r.unread, noChannel: r.noChannel, failed: r.failed, later: r.later });
   }
   return json({ error: 'Not found.' }, 404);
 }

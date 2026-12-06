@@ -11,9 +11,9 @@ const isEphemeral = (r) => r.json.type === 5 ? (r.json.data.flags & EPH) === EPH
 const content = (w, r) => (r.json.type === 5 ? w.lastEdit().content : r.json.data.content);
 
 describe('the command definition', () => {
-  test('one /updates command with its twelve subcommands, usable in servers and DMs; /games for everyone', () => {
+  test('one /updates command with its thirteen subcommands, usable in servers and DMs; /games for everyone', () => {
     assert.equal(COMMAND.name, 'updates');
-    assert.deepEqual(COMMAND.options.map((o) => o.name), ['setup', 'games', 'add', 'channel', 'ping', 'test', 'panel', 'picks', 'list', 'web', 'dm', 'help']);
+    assert.deepEqual(COMMAND.options.map((o) => o.name), ['setup', 'games', 'add', 'channel', 'ping', 'test', 'latest', 'panel', 'picks', 'list', 'web', 'dm', 'help']);
     assert.deepEqual(COMMANDS.map((c) => c.name), ['updates', 'games']);
     const games = COMMANDS[1];
     assert.equal(games.default_member_permissions, undefined, '/games: every member sees it');
@@ -41,7 +41,7 @@ describe('permissions and ephemeral answers', () => {
   const ALL = [
     ['setup', []], ['games', []], ['add', [opt('steam', '892970')]], ['channel', [opt('game', 'cs2')]], ['ping', [opt('game', 'cs2')]],
     ['test', []], ['test', [opt('game', 'fortnite'), opt('ping', true, 5)]], ['test', [opt('where', 'dm')]], ['list', []], ['web', []],
-    ['dm', []], ['dm', [opt('game', 'cs2')]], ['help', []],
+    ['dm', []], ['dm', [opt('game', 'cs2')]], ['help', []], ['latest', []], ['latest', [opt('game', 'cs2'), opt('ping', true, 5), opt('where', 'here')]],
   ];
   const snapshot = (w) => JSON.stringify(['guilds', 'subs', 'dm_users', 'dm_subs', 'sources', 'cooldowns'].map((t) => w.rows(`SELECT * FROM ${t}`)));
   for (const [sub, options] of ALL) {
@@ -104,7 +104,7 @@ describe('permissions and ephemeral answers', () => {
     const r = await w.cmd('games', [], { perms: ADMIN });
     assert.ok(r.json.data.components.length >= 1);
   });
-  for (const [sub, options] of [['dm', []], ['help', []], ['test', [opt('where', 'dm')]]]) {
+  for (const [sub, options] of [['dm', []], ['help', []], ['test', [opt('where', 'dm')]], ['latest', []]]) {
     test(`in DMs with the bot, /updates ${sub} ${options.map((o) => o.value).join(' ')} is for everyone, and ephemeral`, async () => {
       const w = await world();
       const r = await w.cmd(sub, options, { guild: null, user: MEMBER });
@@ -116,7 +116,7 @@ describe('permissions and ephemeral answers', () => {
   test('every answer of every subcommand is ephemeral', async () => {
     const w = await world();
     await ownerServer(w);
-    for (const [sub, options] of [['setup', []], ['games', []], ['add', [opt('steam', 'valheim')]], ['channel', [opt('game', 'cs2')]], ['ping', [opt('game', 'cs2')]], ['test', []], ['list', []], ['web', []], ['dm', []], ['help', []]]) {
+    for (const [sub, options] of [['setup', []], ['games', []], ['add', [opt('steam', 'valheim')]], ['channel', [opt('game', 'cs2')]], ['ping', [opt('game', 'cs2')]], ['test', []], ['list', []], ['web', []], ['dm', []], ['help', []], ['latest', []]]) {
       const r = await w.cmd(sub, options);
       assert.ok([4, 5].includes(r.json.type), sub);
       assert.ok(isEphemeral(r), `${sub} is ephemeral`);
