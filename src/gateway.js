@@ -9,10 +9,14 @@
 //   again; a close that means "stop" (bad token, bad intents...) stops it (tried again 6 hours later).
 // It only looks at reactions on the game pickers (a Set lookup: any other reaction costs nothing), one member at a
 // time (their changes in order), and every reaction call the bot makes goes through one line per channel (src/rq.js).
+// 06/12: it also heals the picker: members whose roles or reactions don't match their saved picks yet ("to fix",
+// src/panel.js) are tried again on its alarm and on the cron's poke, and once after this update every picker posted
+// before it is repaired (the owner's drifted roles).
 import { makeDiscord } from './discord.js';
 import { ReactionQueue } from './rq.js';
-import { panelConfig, onReaction, setPicks, syncReactions } from './panel.js';
+import { panelConfig, onReaction, setPicks, syncReactions, healPass, repairPicker, HEAL_BATCH } from './panel.js';
 import { PERMS } from './site.js';
+import { sleep as realSleep } from './util.js';
 
 export const INTENTS = { GUILDS: 1, GUILD_MESSAGE_REACTIONS: 1 << 10 };
 export const GATEWAY_INTENTS = INTENTS.GUILDS | INTENTS.GUILD_MESSAGE_REACTIONS; // 1025
@@ -20,6 +24,10 @@ export const STOP = { 4004: 'Discord refused the bot token', 4010: 'invalid shar
 const FRESH = [4003, 4007, 4009]; // the session is gone: identify again
 const RETRY_STOPPED = 6 * 3600000;
 const CFG_TTL = 60000; // a server's picker settings are read again after a minute (or at once when the Worker says so)
+// the roles a reaction event carries were read when the member reacted: trusted only when that was clearly after
+// PatchPing last wrote their roles (fast clicks: Discord's copy may not have the last change yet → asked again)
+export const SNAPSHOT_MARGIN = 3000;
+const HEAL_IDLE = 10 * 60000; // nothing to heal: look again after this (the cron's poke looks every 5 minutes anyway)
 const json = (x, status = 200) => new Response(JSON.stringify(x), { status, headers: { 'content-type': 'application/json' } });
 
 // a client WebSocket from a Worker: fetch with Upgrade, then accept
@@ -43,8 +51,17 @@ export class Gateway {
     this.cfgs = new Map(); // server → { at, cfg }
     this.members = new Map(); // "server:member" → the end of their line of changes
     this.work = new Set(); this.seen_t = {}; this.frames = 0; this.bad = 0; this.handled = 0;
+    this.sleep = realSleep;
+    this.touched = new Map(); // "server:member" → when PatchPing last wrote their roles
+    this.healAt = 0; this.healing = null; this.repairing = null; this.repairedAll = false; this.healed = 0;
   }
-  get io() { return { env: this.env, dc: this.dc, q: this.q, now: this.now }; }
+  get io() { return { env: this.env, dc: this.dc, q: this.q, now: this.now, sleep: this.sleep, touch: (g, u) => this.touch(g, u) }; }
+  touch(g, u) {
+    const t = this.now();
+    if (this.touched.size > 5000) for (const [k, at] of this.touched) if (t - at > 60000) this.touched.delete(k);
+    this.touched.set(`${g}:${u}`, t);
+  }
+  later(at) { if (at != null) this.healAt = Math.min(this.healAt, at); }
   async load() {
     if (!this.s) { this.s = { sessionId: null, resumeUrl: null, seq: null, stopped: null, attempts: 0, ...((await this.state.storage.get('gw')) || {}) }; this.seq ??= this.s.seq; }
     return this.s;
@@ -53,10 +70,49 @@ export class Gateway {
   track(p) { const q = Promise.resolve(p).catch((e) => console.error('gateway', e?.stack || e?.message || e)).finally(() => this.work.delete(q)); this.work.add(q); return q; }
   // everything started so far is done (tests)
   async idle() { for (let n = 0; n < 500 && (this.work.size || this.q.lines.size); n++) { await Promise.all([...this.work]); await this.q.idle(); } }
-  status() { return { connected: !!this.ws && this.ready, stopped: this.s?.stopped || null, guilds: this.guilds.size, pickers: this.pickers?.size ?? null, since: this.s?.readyAt || null, frames: this.frames, bad: this.bad, handled: this.handled, events: this.seen_t }; }
+  status() { return { connected: !!this.ws && this.ready, stopped: this.s?.stopped || null, guilds: this.guilds.size, pickers: this.pickers?.size ?? null, since: this.s?.readyAt || null, frames: this.frames, bad: this.bad, handled: this.handled, healed: this.healed, events: this.seen_t }; }
+
+  // ---- the heal pass (src/panel.js healPass): members marked "to fix" whose turn it is, a few at a time, each in
+  // their own line. Runs on the alarm when one is due, and on every cron poke.
+  heal() {
+    if (this.healing) return this.healing;
+    this.healing = (async () => {
+      try {
+        const r = await healPass(this.io, { config: (g) => this.config(g), line: (k, fn) => this.inLine(k, fn) });
+        this.healed += r.healed;
+        this.healAt = r.tried >= HEAL_BATCH ? this.now() : r.next ?? this.now() + HEAL_IDLE;
+        return r;
+      } finally { this.healing = null; }
+    })();
+    return this.healing;
+  }
+  // members were just marked: a pass that starts after that (one already running may have missed them)
+  async healSoon() { this.healAt = 0; if (this.healing) await this.healing.catch(() => {}); return this.heal(); }
+  // once after the 06/12 update: every picker posted before it is repaired (panels.repaired_at), picks decided from
+  // the roles members hold where the saved picks drifted (src/panel.js derivePicks)
+  autoRepair() {
+    if (this.repairedAll || this.repairing) return this.repairing;
+    this.repairing = (async () => {
+      try {
+        const rows = (await this.env.DB.prepare('SELECT guild_id FROM panels WHERE message_id IS NOT NULL AND repaired_at IS NULL LIMIT 5').all()).results || [];
+        let queued = 0, waiting = 0;
+        for (const { guild_id: g } of rows) {
+          const r = await repairPicker(this.io, await panelConfig(this.env, g), { derive: true });
+          if (r.ok || r.status === 403 || r.status === 404) await this.env.DB.prepare('UPDATE panels SET repaired_at = ?2 WHERE guild_id = ?1').bind(g, this.now()).run();
+          else waiting++; // Discord didn't answer in time: the next poke tries again
+          if (r.ok) queued += r.queued; else console.error('picker repair', g, r.error);
+        }
+        if (rows.length < 5 && !waiting) this.repairedAll = true;
+        if (queued) await this.healSoon();
+        return { servers: rows.length, queued };
+      } finally { this.repairing = null; }
+    })();
+    return this.repairing;
+  }
 
   // ---- asked by the Worker: /poke (the cron), /status (/health), /panel?g= (a picker was posted or changed: forget
-  // its settings, sync the bot's reactions), /forget?g=, /picks (staff changed a member's picks)
+  // its settings, sync the bot's reactions), /forget?g=, /picks (staff changed a member's picks), /repair?g= (an admin
+  // asked for "Repair picker roles")
   async fetch(request) {
     await this.load();
     const url = new URL(request.url), path = url.pathname, g = url.searchParams.get('g');
@@ -64,6 +120,15 @@ export class Gateway {
       if (this.ws && this.now() - this.lastBeat > this.interval * 2) await this.state.storage.setAlarm(this.now()); // the heartbeat chain stopped: restart it
       await this.ensure();
       this.pickers = null; // read again on the next reaction (a picker deleted or moved by hand)
+      this.track(this.autoRepair());
+      this.track(this.heal());
+    }
+    if (path === '/repair' && request.method === 'POST' && /^\d{15,25}$/.test(g || '')) {
+      this.cfgs.delete(g);
+      const r = await repairPicker(this.io, await this.config(g));
+      if (!r.ok) return json(r, r.status === 404 ? 404 : 200);
+      this.track(this.healSoon()); // in the background, a few members at a time (the alarm goes on with the rest)
+      return json({ ...r, background: true });
     }
     if ((path === '/panel' || path === '/forget') && /^\d{15,25}$/.test(g || '')) {
       this.cfgs.delete(g);
@@ -75,7 +140,9 @@ export class Gateway {
       const b = await request.json().catch(() => ({}));
       if (!/^\d{15,25}$/.test(b.g || '') || !/^\d{15,25}$/.test(b.u || '') || !Array.isArray(b.picks)) return json({ ok: false, error: 'bad request' }, 400);
       this.cfgs.delete(b.g);
-      const r = await this.inLine(`${b.g}:${b.u}`, async () => setPicks(this.io, await this.config(b.g), b.u, b.picks.map(String), { by: b.by || null, name: b.name || null }));
+      // the Worker waits for this answer (a deferred interaction has 30 s): at most 20 s for Discord, the rest is healed
+      const r = await this.inLine(`${b.g}:${b.u}`, async () => setPicks({ ...this.io, cap: 20000 }, await this.config(b.g), b.u, b.picks.map(String), { by: b.by || null, name: b.name || null }));
+      this.later(r?.heal);
       await this.q.idle();
       return json(r);
     }
@@ -138,6 +205,7 @@ export class Gateway {
   }
   async alarm() {
     await this.load();
+    if (this.now() >= this.healAt) this.track(this.heal());
     if (!this.ws) return this.ensure();
     if (!this.acked) return this.reconnect(true); // no answer to the last heartbeat: a dead connection
     this.beat();
@@ -230,11 +298,14 @@ export class Gateway {
     if (!d.guild_id || !d.message_id || !d.user_id) return null;
     if (d.user_id === this.env.APP_ID) return null; // its own reactions: never acted on (no loop)
     if (!(await this.loadPickers()).has(d.message_id)) return null; // not a picker: nothing to do
-    const g = this.pickers.get(d.message_id);
-    return this.inLine(`${g}:${d.user_id}`, async () => {
+    const g = this.pickers.get(d.message_id), key = `${g}:${d.user_id}`, at = this.now();
+    return this.inLine(key, async () => {
       const cfg = await this.config(g);
       const u = d.member?.user;
-      const r = await onReaction(this.io, cfg, { add, channel: d.channel_id, message: d.message_id, user: d.user_id, emoji: d.emoji || {}, bot: !!u?.bot, name: d.member?.nick || u?.global_name || u?.username || null, staff: add ? this.isStaff(g, d.member, cfg) : false });
+      const t = this.touched.get(key);
+      const roles = add && Array.isArray(d.member?.roles) && (t == null || t < at - SNAPSHOT_MARGIN) ? d.member.roles : null;
+      const r = await onReaction(this.io, cfg, { add, channel: d.channel_id, message: d.message_id, user: d.user_id, emoji: d.emoji || {}, bot: !!u?.bot, name: d.member?.nick || u?.global_name || u?.username || null, staff: add ? this.isStaff(g, d.member, cfg) : false, roles });
+      this.later(r?.heal);
       this.handled++;
       return r;
     });

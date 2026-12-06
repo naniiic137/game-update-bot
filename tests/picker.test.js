@@ -2,10 +2,12 @@
 // "DM me", staff changes, "make it for me" (channel and roles), permissions, the reaction line, /games for everyone.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { world, ownerServer, G, OWNER, MEMBER, FRIEND, CH1, CH2, APP, ROLE, ROLE_MODS, MANAGE, NOTHING } from './kit/world.js';
+import { world, ownerServer, G, OWNER, MEMBER, FRIEND, CH1, CH2, APP, ROLE, ROLE_QUIET, ROLE_MODS, MANAGE, NOTHING } from './kit/world.js';
 import { ReactionQueue } from '../src/rq.js';
-import { channelOverwrites, LOCK_GRACE, ALL } from '../src/panel.js';
+import { channelOverwrites, LOCK_GRACE, ALL, panelConfig, HEAL_GUARD, HEAL_GIVE_UP } from '../src/panel.js';
+import { patient } from '../src/discord.js';
 import { parseEmoji, keyOf } from '../src/emoji.js';
+import { CATALOG } from '../src/catalog.js';
 
 const opt = (name, value, type = 3) => ({ type, name, value });
 const content = (w, r) => (r.json.type === 5 || r.json.type === 6 ? w.lastEdit().content : r.json.data.content);
@@ -29,7 +31,7 @@ async function react(w, user, name, add = true) {
   const p = panel(w), emoji = typeof name === 'string' ? { id: null, name } : name;
   if (add) w.discord.react(p.message_id, emoji, user);
   else w.discord.reactions.get(p.message_id)?.find((r) => r.key === keyOf(emoji.id ? `${emoji.name}:${emoji.id}` : emoji.name))?.users.delete(user);
-  const d = { guild_id: G, channel_id: p.channel_id, message_id: p.message_id, user_id: user, emoji, ...(add ? { member: { user: { id: user, username: 'p' + user.slice(-2) }, roles: rolesHas(w, user) } } : {}) };
+  const d = { guild_id: G, channel_id: p.channel_id, message_id: p.message_id, user_id: user, emoji, ...(add ? { member: { user: { id: user, username: 'p' + user.slice(-2) }, roles: [...rolesHas(w, user)] } } : {}) };
   const out = await w.gateway.reaction(add, d);
   await w.gateway.idle();
   return out;
@@ -665,6 +667,315 @@ test('emoji: Unicode, keycaps, flags, server emojis; the variation selector is i
   for (const s of ['', 'a', 'hello', '🦙🦙', '<:x:1>']) assert.equal(parseEmoji(s), null, s);
   assert.deepEqual(parseEmoji('<a:party:123456789012345678>'), { name: 'party', id: '123456789012345678', animated: true });
   assert.equal(keyOf('⛏️'), keyOf('⛏'));
+});
+
+// ---- 06/12: roles by reconcile (one call), 429s waited out, "to fix" + the heal pass, the repair
+describe('roles and reactions follow the saved picks, and heal themselves (06/12)', () => {
+  const BOOST = '600000000000000020', HIGH = '600000000000000021'; // a managed role (Server Booster), a role above PatchPing
+  const SOMEONE_GONE = '200000000000000099';
+  // a picker with the first n catalogue games (18 fit with "DM me")
+  async function bigPicker(w, n) {
+    await w.cmd('setup', []);
+    await w.select('g:cat:0', CATALOG.slice(0, n).map((g) => g.id));
+    w.discord.members[G][PLAYER] = []; w.discord.members[G][PLAYER2] = [];
+    await w.cmd('panel');
+    const cfg = await panelConfig(w.env, G);
+    assert.equal(cfg.games.length, n);
+    return cfg;
+  }
+  const heals = (w) => w.rows('SELECT * FROM panel_heal ORDER BY user_id');
+  const fakeSocket = () => ({ addEventListener() {}, send() {}, close() {} });
+  const roleWrites = (w, from = 0) => w.discord.roleWrites.slice(from);
+  const reactionsOf = (w, user) => w.discord.reactionsOf(panel(w).message_id).filter((r) => r.users.includes(user)).map((r) => r.emoji.name);
+  // the listener's clock a few minutes on (a "to fix" member's turn has come)
+  const minutesOn = (w, m) => { const t = Date.now() + m * 60000; w.gateway.now = () => t; };
+  async function healNow(w) { await w.gateway.heal(); await w.gateway.idle(); }
+  const savedPicks = (w, user, picks) => w.db.db.prepare('INSERT INTO panel_picks (guild_id, user_id, picks, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (guild_id, user_id) DO UPDATE SET picks = excluded.picks').run(G, user, JSON.stringify(picks), Date.now());
+
+  test('the swap to All with 17 games is ONE role call; every other role (managed, above PatchPing) is kept exactly; the audit log says why', async () => {
+    const w = await world();
+    const cfg = await bigPicker(w, 17);
+    w.discord.guilds[G].roles.push({ id: BOOST, name: 'Server Booster', position: 1, managed: true, permissions: '0' }, { id: HIGH, name: 'Admins', position: 8, permissions: '0' });
+    w.discord.above.add(HIGH);
+    w.discord.members[G][PLAYER] = [ROLE_QUIET, BOOST, HIGH];
+    for (const x of cfg.games.slice(0, 16)) await react(w, PLAYER, x.emoji);
+    assert.equal(rolesHas(w, PLAYER).length, 3 + 16);
+    const from = w.discord.roleWrites.length;
+    const r = await react(w, PLAYER, cfg.games[16].emoji);
+    assert.equal(r.silly, true);
+    const writes = roleWrites(w, from);
+    assert.equal(writes.length, 1, 'one role call for 16 roles taken and 1 given');
+    assert.equal(writes[0].method, 'PATCH');
+    assert.equal(writes[0].ok, true);
+    assert.match(decodeURIComponent(writes[0].reason), /PatchPing game picker/);
+    assert.deepEqual(rolesHas(w, PLAYER).sort(), [ROLE_QUIET, BOOST, HIGH, cfg.allRole].sort());
+    assert.deepEqual(picksOf(w, PLAYER), [ALL]);
+    assert.deepEqual(reactionsOf(w, PLAYER), [], 'their 17 game reactions removed');
+    assert.equal(heals(w).length, 0, 'nothing left to fix');
+  });
+
+  test('a 429 with a long retry_after is waited out as long as Discord says (or the bucket\'s reset), then the change goes through', async () => {
+    const w = await world();
+    await pickerServer(w);
+    w.discord.limits.push({ kind: 'member', retry_after: 7 });
+    const r = await react(w, PLAYER, '🦙');
+    assert.deepEqual(r.failed, []);
+    assert.ok(w.gateway.slept.includes(7000), 'waited 7 s');
+    assert.deepEqual(rolesHas(w, PLAYER), [roleOf(w, 'fortnite')]);
+    w.discord.limits.push({ kind: 'member', retry_after: 2, reset: 9 });
+    await react(w, PLAYER, '🎯');
+    assert.ok(w.gateway.slept.includes(9000), "the bucket's reset (9 s) is longer than retry_after: that one");
+    assert.deepEqual(rolesHas(w, PLAYER).sort(), [roleOf(w, 'fortnite'), roleOf(w, 'valorant')].sort());
+    assert.equal(heals(w).length, 0);
+    assert.equal(w.rows('SELECT COUNT(*) AS n FROM failures')[0].n, 0, 'no problem for the admins');
+  });
+
+  test('still refused after about 60 s: the member stays "to fix" (nothing silently dropped) and the alarm heals them later', async () => {
+    const w = await world();
+    await pickerServer(w);
+    w.discord.limits.push({ kind: 'member', retry_after: 40 }, { kind: 'member', retry_after: 40 });
+    const r = await react(w, PLAYER, '🦙');
+    assert.equal(r.failed.length, 1);
+    assert.ok(r.heal > Date.now(), 'a next try is planned');
+    assert.deepEqual(picksOf(w, PLAYER), ['fortnite'], 'the picks are saved');
+    assert.deepEqual(rolesHas(w, PLAYER), []);
+    const [h] = heals(w);
+    assert.equal(h.user_id, PLAYER);
+    assert.equal(h.tries, 1);
+    assert.match(h.error, /slow down/);
+    assert.equal(w.rows('SELECT COUNT(*) AS n FROM failures')[0].n, 0, 'a 429 is not a problem for the admins (yet)');
+    // a couple of minutes later, the heartbeat alarm: the heal pass runs
+    minutesOn(w, 3);
+    w.gateway.open = async () => fakeSocket();
+    await w.gateway.alarm();
+    await w.gateway.idle();
+    assert.deepEqual(rolesHas(w, PLAYER), [roleOf(w, 'fortnite')]);
+    assert.equal(heals(w).length, 0);
+    assert.equal(w.gateway.status().healed, 1);
+  });
+
+  test('the listener dies between saving the picks and Discord: the "to fix" mark was saved with them, so the heal pass repairs it (roles and reactions)', async () => {
+    const w = await world();
+    await pickerServer(w);
+    const real = w.gateway.dc;
+    w.gateway.dc = async (m, p, b, o) => { if (m === 'PATCH' && p.includes('/members/')) throw new Error('the listener restarted'); return real(m, p, b, o); };
+    await assert.rejects(react(w, PLAYER, '🦙'), /restarted/);
+    assert.deepEqual(picksOf(w, PLAYER), ['fortnite']);
+    assert.deepEqual(rolesHas(w, PLAYER), []);
+    const [h] = heals(w);
+    assert.ok(h && h.next_at >= Date.now() + HEAL_GUARD - 5000, 'marked before Discord was called, looked at again a little later');
+    w.gateway.dc = real;
+    await healNow(w);
+    assert.deepEqual(rolesHas(w, PLAYER), [], 'not its turn yet (the change could still be running)');
+    minutesOn(w, 3);
+    await healNow(w);
+    assert.deepEqual(rolesHas(w, PLAYER), [roleOf(w, 'fortnite')]);
+    assert.equal(heals(w).length, 0);
+    // the same with a reaction removal cut off: the pending removal is not lost
+    w.gateway.now = () => Date.now();
+    await react(w, PLAYER, '⭐');
+    const realQ = w.gateway.q.dc;
+    w.gateway.q.dc = async (m, p) => { if (m === 'DELETE' && p.endsWith(`/${PLAYER}`)) throw new Error('the listener restarted'); return realQ(m, p); };
+    await assert.rejects(react(w, PLAYER, '🎯'), /restarted/);
+    assert.deepEqual(JSON.parse(heals(w)[0].reactions), ['⭐'], 'the removal waiting in the line was saved first');
+    w.gateway.q.dc = realQ;
+    minutesOn(w, 3);
+    const from = w.discord.reactionLog.length;
+    await healNow(w);
+    assert.deepEqual(userDeletes(w, PLAYER, from), ['⭐']);
+    assert.deepEqual(reactionsOf(w, PLAYER), ['🎯']);
+    assert.deepEqual(rolesHas(w, PLAYER), [roleOf(w, 'valorant')]);
+    assert.equal(heals(w).length, 0);
+  });
+
+  test('a reaction removal that keeps getting 429s: waited out patiently, then kept "to fix" and removed by the heal pass', async () => {
+    const w = await world();
+    await pickerServer(w);
+    await react(w, PLAYER, '⭐');
+    for (let n = 0; n < 8; n++) w.discord.limits.push({ kind: 'reaction', retry_after: 2 });
+    const r = await react(w, PLAYER, '🦙');
+    assert.ok(w.gateway.q.waited429 >= 7, 'tried again and again');
+    assert.ok(r.heal);
+    assert.deepEqual(JSON.parse(heals(w)[0].reactions), ['⭐']);
+    assert.deepEqual(rolesHas(w, PLAYER), [roleOf(w, 'fortnite')], 'the roles went through');
+    minutesOn(w, 3);
+    await healNow(w);
+    assert.deepEqual(reactionsOf(w, PLAYER), ['🦙']);
+    assert.equal(heals(w).length, 0);
+  });
+
+  test('a role above PatchPing: the one call is refused, then role by role, the refused role is named for the admins and the others still change', async () => {
+    const w = await world();
+    await pickerServer(w);
+    w.discord.above.add(roleOf(w, 'valorant'));
+    const r = await react(w, PLAYER, '🎯');
+    assert.deepEqual(r.failed, [{ role: roleOf(w, 'valorant'), why: 'perms' }]);
+    assert.match(w.rows('SELECT error FROM failures ORDER BY id DESC')[0].error, new RegExp(`above <@&${roleOf(w, 'valorant')}>`));
+    const r2 = await react(w, PLAYER, '💣');
+    assert.deepEqual(r2.failed.map((f) => f.role), [roleOf(w, 'valorant')]);
+    assert.deepEqual(rolesHas(w, PLAYER), [roleOf(w, 'cs2')]);
+    assert.equal(heals(w).length, 1, 'tried again later (the admins may fix the role order)');
+    w.discord.above.clear();
+    minutesOn(w, 30);
+    await healNow(w);
+    assert.deepEqual(rolesHas(w, PLAYER).sort(), [roleOf(w, 'valorant'), roleOf(w, 'cs2')].sort());
+  });
+
+  test('24 hours without success: PatchPing gives up and says so plainly in the server\'s problems', async () => {
+    const w = await world();
+    await pickerServer(w);
+    savedPicks(w, PLAYER, ['fortnite']);
+    w.db.db.prepare("INSERT INTO panel_heal (guild_id, user_id, mode, reactions, tries, next_at, first_at) VALUES (?, ?, 'fix', '[]', 9, 0, ?)").run(G, PLAYER, Date.now() - HEAL_GIVE_UP - 60000);
+    w.discord.limits.push({ kind: 'member', retry_after: 70 });
+    await healNow(w);
+    assert.equal(heals(w).length, 0);
+    assert.match(w.rows('SELECT error FROM failures ORDER BY id DESC')[0].error, /gave up .* after 24 hours: Discord asked to slow down.*Repair picker roles/);
+  });
+
+  test('fast clicks with stale role copies: the event\'s roles are only trusted when they are newer than PatchPing\'s last change', async () => {
+    const w = await world();
+    await pickerServer(w);
+    await react(w, PLAYER, '🦙');
+    w.gateway.touched.clear(); // a while ago
+    const p = panel(w), F = roleOf(w, 'fortnite'), V = roleOf(w, 'valorant');
+    const ev = (add, roles) => ({ guild_id: G, channel_id: CH1, message_id: p.message_id, user_id: PLAYER, emoji: { id: null, name: '🎯' }, ...(add ? { member: { user: { id: PLAYER }, roles } } : {}) });
+    // add 🎯, remove it, add it again: the last event's copy says [F, V] (read before PatchPing took V away)
+    await Promise.all([w.gateway.reaction(true, ev(true, [F])), w.gateway.reaction(false, ev(false)), w.gateway.reaction(true, ev(true, [F, V]))]);
+    await w.gateway.idle();
+    assert.deepEqual(picksOf(w, PLAYER), ['fortnite', 'valorant']);
+    assert.deepEqual(rolesHas(w, PLAYER).sort(), [F, V].sort(), 'Discord asked again instead of trusting the stale copy');
+  });
+
+  test('rapid sequences: all 18 games at once, then ⭐ on and off, then one game: picks, roles and reactions end consistent', async () => {
+    const w = await world();
+    const cfg = await bigPicker(w, 18);
+    const msg = panel(w).message_id;
+    const ev = (emoji, add = true) => ({ guild_id: G, channel_id: CH1, message_id: msg, user_id: PLAYER, emoji: { id: null, name: emoji }, ...(add ? { member: { user: { id: PLAYER }, roles: [] } } : {}) });
+    for (const x of cfg.games) w.discord.react(msg, { id: null, name: x.emoji }, PLAYER);
+    const from = w.discord.roleWrites.length, log0 = w.discord.reactionLog.length;
+    await Promise.all(cfg.games.map((x) => w.gateway.reaction(true, ev(x.emoji))));
+    await w.gateway.idle();
+    await echoRemovals(w, log0); // Discord's REACTION_REMOVE events for the 18 the bot removed: nothing changes
+    assert.deepEqual(picksOf(w, PLAYER), [ALL]);
+    assert.deepEqual(rolesHas(w, PLAYER), [cfg.allRole]);
+    assert.deepEqual(reactionsOf(w, PLAYER), []);
+    assert.ok(roleWrites(w, from).length <= 18 && roleWrites(w, from).every((x) => x.method === 'PATCH'), 'never one call per role');
+    // ⭐ on, ⭐ off, 🦙: fired together, every event with a stale copy of their roles
+    const log1 = w.discord.reactionLog.length;
+    w.discord.react(msg, { id: null, name: '⭐' }, PLAYER);
+    const star = w.gateway.reaction(true, ev('⭐'));
+    w.discord.reactions.get(msg).find((r) => r.key === '⭐').users.delete(PLAYER);
+    const unstar = w.gateway.reaction(false, ev('⭐', false));
+    w.discord.react(msg, { id: null, name: '🦙' }, PLAYER);
+    await Promise.all([star, unstar, w.gateway.reaction(true, ev('🦙'))]);
+    await w.gateway.idle();
+    await echoRemovals(w, log1);
+    assert.deepEqual(picksOf(w, PLAYER), ['fortnite']);
+    assert.deepEqual(rolesHas(w, PLAYER), [roleOf(w, 'fortnite')]);
+    assert.deepEqual(reactionsOf(w, PLAYER), ['🦙'], 'their reactions are a subset of their picks');
+    assert.equal(heals(w).length, 0);
+  });
+
+  test('the one-time repair after the update (once per picker): drifted picks decided from the roles held, roles and reactions made to match', async () => {
+    const w = await world();
+    await pickerServer(w);
+    const msg = panel(w).message_id, F = roleOf(w, 'fortnite'), V = roleOf(w, 'valorant'), C = roleOf(w, 'cs2'), A = roleOf(w, ALL);
+    // the owner's case: saved picks [] but 2 game roles + the All role, his reactions gone but 📩 and one game
+    savedPicks(w, PLAYER, []); w.discord.members[G][PLAYER] = [F, V, A, ROLE_QUIET];
+    w.discord.react(msg, { id: null, name: '📩' }, PLAYER); w.discord.react(msg, { id: null, name: '🎯' }, PLAYER);
+    // saved [] with a game role (no All role): those games
+    savedPicks(w, PLAYER2, []); w.discord.members[G][PLAYER2] = [C];
+    w.discord.react(msg, { id: null, name: '🦙' }, PLAYER2); w.discord.react(msg, { id: null, name: '💣' }, PLAYER2);
+    // saved picks that aren't empty win: Discord follows them
+    savedPicks(w, MEMBER, ['fortnite']); w.discord.members[G][MEMBER] = [V];
+    w.discord.react(msg, { id: null, name: '🦙' }, MEMBER); w.discord.react(msg, { id: null, name: '🎯' }, MEMBER);
+    // reacted while the listener was away (no saved picks): left alone; someone who left the server: dropped
+    w.discord.react(msg, { id: null, name: '🦙' }, FRIEND);
+    savedPicks(w, SOMEONE_GONE, ['cs2']);
+    w.db.db.prepare('UPDATE panels SET repaired_at = NULL').run(); // a picker posted before the update
+    w.gateway.open = async () => fakeSocket();
+    await w.gateway.fetch(new Request('https://gateway/poke'));
+    await w.gateway.idle();
+    assert.deepEqual(picksOf(w, PLAYER), [ALL]);
+    assert.deepEqual(rolesHas(w, PLAYER).sort(), [A, ROLE_QUIET].sort(), 'the All role kept, the game roles gone, other roles untouched');
+    assert.deepEqual(reactionsOf(w, PLAYER), ['📩'], '"DM me" is theirs; the game reaction went');
+    assert.deepEqual(picksOf(w, PLAYER2), ['cs2']);
+    assert.deepEqual(rolesHas(w, PLAYER2), [C]);
+    assert.deepEqual(reactionsOf(w, PLAYER2), ['💣']);
+    assert.deepEqual(picksOf(w, MEMBER), ['fortnite']);
+    assert.deepEqual(rolesHas(w, MEMBER), [F]);
+    assert.deepEqual(reactionsOf(w, MEMBER), ['🦙']);
+    assert.deepEqual(reactionsOf(w, FRIEND), ['🦙']);
+    assert.deepEqual(rolesHas(w, FRIEND), [ROLE_MODS]);
+    assert.equal(heals(w).length, 0, 'everyone done (the one who left is dropped)');
+    assert.ok(panel(w).repaired_at > 0);
+    assert.equal(w.rows('SELECT COUNT(*) AS n FROM failures')[0].n, 0);
+    // once: the next pokes don't run it again
+    const calls = w.discord.calls.length;
+    await w.gateway.fetch(new Request('https://gateway/poke'));
+    await w.gateway.idle();
+    assert.equal(w.discord.calls.filter((c, i) => i >= calls && /reactions\/[^/]+\?limit/.test(c.path)).length, 0);
+    assert.equal(w.discord.calls.filter((c, i) => i >= calls && c.method === 'PATCH' && /members/.test(c.path)).length, 0);
+  });
+
+  test('"Repair picker roles": the dashboard button and /updates panel repair:True (saved picks win; nobody else is touched)', async () => {
+    const w = await world();
+    await pickerServer(w);
+    const msg = panel(w).message_id, C = roleOf(w, 'cs2'), F = roleOf(w, 'fortnite');
+    assert.ok(panel(w).repaired_at > 0, 'a picker made after the update is not repaired by itself');
+    savedPicks(w, PLAYER2, []); w.discord.members[G][PLAYER2] = [C];
+    w.discord.react(msg, { id: null, name: '🦙' }, PLAYER2);
+    w.discord.react(msg, { id: null, name: '🦙' }, FRIEND);
+    const t = await w.link('g', G);
+    const r = await w.api('/api/manage/panel/repair', { token: t, method: 'POST', body: {} });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.repair.queued, 1);
+    assert.equal(r.json.repair.unsaved, 1);
+    assert.match(r.json.text, /1 member with saved picks is being checked now.*1 member reacted without saved picks.*can't be checked/);
+    await w.gateway.idle();
+    assert.deepEqual(rolesHas(w, PLAYER2), [], 'saved picks [] win for a manual repair');
+    assert.deepEqual(reactionsOf(w, PLAYER2), []);
+    assert.deepEqual(reactionsOf(w, FRIEND), ['🦙']);
+    // the slash command
+    savedPicks(w, PLAYER, ['fortnite']);
+    const s = await w.cmd('panel', [opt('repair', true, 5)]);
+    assert.equal(s.json.type, 5);
+    await w.gateway.idle();
+    assert.match(w.lastEdit().content, /Game picker updated in[\s\S]*🔧 \*\*Repair:\*\* 2 members with saved picks are being checked now/);
+    assert.deepEqual(rolesHas(w, PLAYER), [F]);
+    assert.equal(heals(w).length, 0);
+    // not posted: said plainly
+    const w2 = await world();
+    await ownerServer(w2);
+    const t2 = await w2.link('g', G);
+    const no = await w2.api('/api/manage/panel/repair', { token: t2, method: 'POST', body: {} });
+    assert.equal(no.status, 400);
+    assert.match(no.json.error, /not posted/);
+  });
+
+  test('/games and staff changes go through the same single call (a member\'s whole change, never role by role)', async () => {
+    const w = await world();
+    await pickerServer(w);
+    const from = w.discord.roleWrites.length;
+    await w.post(w.payload({ type: 3, custom_id: 'm:pick', values: ['fortnite', 'valorant', 'cs2'], user: PLAYER, perms: NOTHING }));
+    assert.equal(roleWrites(w, from).length, 1);
+    await w.select(`p:${PLAYER}`, ['deadlock']);
+    assert.equal(roleWrites(w, from).length, 2);
+    assert.deepEqual(rolesHas(w, PLAYER), [roleOf(w, 'deadlock')]);
+  });
+});
+
+test('patient(): waits retry_after (or the bucket reset when longer), tries again, gives up when the ~60 s budget is spent', async () => {
+  const naps = [];
+  const answers = [{ ok: false, status: 429, retryAfter: 5000 }, { ok: false, status: 429, retryAfter: 100, remaining: 0, resetAfter: 3000 }, { ok: true, status: 200 }];
+  const dc = async () => answers.shift();
+  const r = await patient(dc, 'PATCH', '/x', {}, { nap: async (ms) => naps.push(ms) });
+  assert.equal(r.ok, true);
+  assert.deepEqual(naps, [5000, 3000]);
+  const naps2 = [];
+  const r2 = await patient(async () => ({ ok: false, status: 429, retryAfter: 40000 }), 'PATCH', '/x', {}, { nap: async (ms) => naps2.push(ms) });
+  assert.equal(r2.status, 429);
+  assert.deepEqual(naps2, [40000], 'a second 40 s wait would pass 60 s: the caller keeps it "to fix"');
 });
 
 test('migration 0003 is additive: old subscriptions keep working, shown on the picker by default', async () => {

@@ -35,6 +35,7 @@ export async function world({ assets = null, signIn = false } = {}) {
   const storage = { data: new Map(), alarm: null, async get(k) { return structuredClone(this.data.get(k)); }, async put(k, v) { this.data.set(k, structuredClone(v)); }, async setAlarm(t) { this.alarm = t; }, async deleteAlarm() { this.alarm = null; }, async getAlarm() { return this.alarm; } };
   const gateway = new Gateway({ storage }, env);
   gateway.q.gap = 0; gateway.q.sleep = async () => {};
+  gateway.slept = []; gateway.sleep = async (ms) => { gateway.slept.push(ms); }; // a 429 waited out (src/discord.js patient): noted, not waited
   env.GATEWAY = { idFromName: (n) => n, get: () => ({ fetch: (u, init) => gateway.fetch(new Request(u, init)) }) };
   const waits = [];
   const ctx = { waitUntil: (p) => { waits.push(p); } };

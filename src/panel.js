@@ -7,16 +7,19 @@
 //   Lock (off by default): a member's picks are final LOCK_GRACE after their first reaction. After that, a reaction
 //   they add is removed again and one they remove changes nothing (they keep the role); only staff (Manage Server,
 //   or the staff role) change their picks, from the dashboard or /updates picks. "DM me" stays theirs to change.
-// Reactions come from the gateway listener (src/gateway.js). Everything here takes `io` = { env, dc, q, now }:
-// the database, a Discord caller, a reaction line (src/rq.js) and the clock, so the listener, the commands and the
-// website share it (and the tests drive it directly).
+//   06/12: a member's roles and reactions FOLLOW their saved picks (one role call per change, 429s waited out), and a
+//   change Discord didn't take is tried again until it matches ("to fix", the heal pass): see follow() below.
+// Reactions come from the gateway listener (src/gateway.js). Everything here takes `io` = { env, dc, q, now, sleep,
+// cap?, touch? }: the database, a Discord caller, a reaction line (src/rq.js), the clock and a sleep (the tests pass
+// pretend ones), how long one change may wait for Discord in all, and a note "this member's roles were just written",
+// so the listener, the commands and the website share it (and the tests drive it directly).
 import { serverGames, getGuild, ensureGuild, setSub, setGuildChannel, failureStmt, cooldown, ensureCatalogSource } from './store.js';
 import { BY_ID } from './catalog.js';
-import { DEFAULT_EMOJI, POOL, ALL_EMOJI, DM_EMOJI, emojiKey, keyOf, emojiShow } from './emoji.js';
+import { DEFAULT_EMOJI, POOL, ALL_EMOJI, DM_EMOJI, emojiKey, keyOf, emojiShow, emojiText, emojiPath, parseEmoji } from './emoji.js';
 import { PERMS, PERM_NAMES, reinviteUrl } from './site.js';
-import { explain, CANNOT_DM, MISSING_PERMS } from './discord.js';
+import { explain, patient, PATIENCE, CANNOT_DM, MISSING_PERMS, UNKNOWN_MEMBER, UNKNOWN_ROLE } from './discord.js';
 import { ReactionQueue } from './rq.js';
-import { parse, clip, safe, MINUTE } from './util.js';
+import { parse, clip, safe, sleep, MINUTE, HOUR } from './util.js';
 
 export const ALL = '*all';
 export const LOCK_GRACE = 10 * MINUTE;
@@ -24,7 +27,9 @@ export const MAX_REACTIONS = 20; // Discord: at most 20 different reactions on o
 export const DM_GAP = 30000; // one "DM me" hello per member and server every 30 s
 const COLOR = 0x5865f2;
 
-export const makeIo = (env, dc, q = new ReactionQueue(dc)) => ({ env, dc, q, now: () => Date.now() });
+// the Worker's io (a command, the website): a change waits at most 20 s for Discord in all (a deferred answer has
+// 30 s); what is left is healed by the listener
+export const makeIo = (env, dc, q = new ReactionQueue(dc)) => ({ env, dc, q, now: () => Date.now(), sleep, cap: 20000 });
 
 // ---- permissions
 export const has = (perms, name) => perms != null && (BigInt(perms) & (PERMS[name] | PERMS.ADMINISTRATOR)) !== 0n;
@@ -53,8 +58,8 @@ const COLS = ['channel_id', 'message_id', 'lock', 'dm', 'ping_all', 'all_role_id
 export async function savePanel(env, gid, patch, now = Date.now()) {
   const keys = Object.keys(patch).filter((k) => COLS.includes(k));
   const val = (v) => (typeof v === 'boolean' ? (v ? 1 : 0) : v ?? null);
-  await env.DB.batch([
-    env.DB.prepare('INSERT OR IGNORE INTO panels (guild_id, created_at, updated_at) VALUES (?1, ?2, ?2)').bind(gid, now),
+  await env.DB.batch([ // a new picker starts "repaired" (the one-time repair is for pickers posted before 06/12)
+    env.DB.prepare('INSERT OR IGNORE INTO panels (guild_id, created_at, updated_at, repaired_at) VALUES (?1, ?2, ?2, ?2)').bind(gid, now),
     ...(keys.length ? [env.DB.prepare(`UPDATE panels SET ${keys.map((k, n) => `${k} = ?${n + 2}`).join(', ')}, updated_at = ?${keys.length + 2} WHERE guild_id = ?1`).bind(gid, ...keys.map((k) => val(patch[k])), now)] : []),
   ]);
   return getPanel(env, gid);
@@ -116,31 +121,151 @@ export function panelEmbed(cfg) {
 // ---- a member's picks
 export const getPicks = (env, gid, uid) => env.DB.prepare('SELECT * FROM panel_picks WHERE guild_id = ?1 AND user_id = ?2').bind(gid, uid).first();
 const readPicks = (row) => new Set(parse(row?.picks, []));
-function savePicks(env, gid, uid, row, { picks, dm, dmGames, firstAt, name, by = null }, now) {
-  return env.DB.prepare(`INSERT INTO panel_picks (guild_id, user_id, name, picks, dm, dm_games, first_at, by_staff, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+const picksStmt = (env, gid, uid, row, { picks, dm, dmGames, firstAt, name, by = null }, now) =>
+  env.DB.prepare(`INSERT INTO panel_picks (guild_id, user_id, name, picks, dm, dm_games, first_at, by_staff, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
     ON CONFLICT (guild_id, user_id) DO UPDATE SET name = COALESCE(?3, name), picks = ?4, dm = ?5, dm_games = ?6, first_at = ?7, by_staff = ?8, updated_at = ?9`)
-    .bind(gid, uid, name ? clip(name, 80) : null, JSON.stringify([...picks]), dm ? 1 : 0, JSON.stringify(dmGames ?? parse(row?.dm_games, [])), firstAt ?? null, by, now).run();
-}
+    .bind(gid, uid, name ? clip(name, 80) : null, JSON.stringify([...picks]), dm ? 1 : 0, JSON.stringify(dmGames ?? parse(row?.dm_games, [])), firstAt ?? null, by, now);
+const savePicks = (...a) => picksStmt(...a).run();
 const rolesOf = (cfg, set) => (set.has(ALL) ? (cfg.allRole ? [cfg.allRole] : []) : cfg.games.filter((x) => set.has(x.id)).map((x) => x.role));
 const everyGame = (cfg, set) => !!cfg.allRole && cfg.games.length >= 2 && cfg.games.every((x) => set.has(x.id));
+// the picker's roles: every game role on the picker + the All role (only these are ever given or taken by it)
+export const pickerRoles = (cfg) => new Set([...cfg.games.map((x) => x.role), cfg.allRole].filter(Boolean));
+const sameSet = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
+const textOf = (e) => (typeof e === 'string' ? e : emojiText({ name: e?.name || '', id: e?.id || null, animated: !!e?.animated }));
+const uniqueEmoji = (list) => { const seen = new Set(); return list.filter((e) => { const k = keyOf(e); if (!k || seen.has(k)) return false; seen.add(k); return true; }); };
+// a reaction of theirs that matches their picks (or "DM me", which is theirs to keep): never removed
+function keeps(cfg, picks, e) {
+  const t = targetOf(cfg, parseEmoji(e));
+  if (!t) return false;
+  if (t.type === 'dm') return true;
+  return t.type === 'all' ? picks.has(ALL) : picks.has(t.game.id);
+}
 
-// give and take roles → { given, taken, failed: [{ role, why }] }; a refusal is written in the server's problems
-async function applyRoles(io, cfg, uid, add, remove) {
-  const out = { given: [], taken: [], failed: [] };
-  for (const [method, list, done] of [['PUT', add, out.given], ['DELETE', remove, out.taken]]) {
-    for (const role of list) {
-      const r = await io.dc(method, `/guilds/${cfg.gid}/members/${uid}/roles/${role}`);
-      if (r.ok) done.push(role);
-      else out.failed.push({ role, why: r.code === MISSING_PERMS || r.status === 403 ? 'perms' : r.status === 404 ? 'gone' : explain(r) });
+// ---- 06/12: a member's roles and reactions FOLLOW their saved picks, and heal themselves.
+// The owner's report: a swap to All took up to ~17 role calls one by one, Discord answered 429, the rest was just
+// marked failed, and the saved picks (written first) and Discord drifted apart for good (each change only looked at
+// before → after). Now:
+//   roles      reconcileRoles(): the roles they really hold (the reaction event's, else asked) are compared with the
+//              roles their picks want, and the difference goes in ONE call (PATCH the member's roles: every role that
+//              isn't a picker role is kept exactly). A 429 is waited out as long as Discord says (patient()).
+//   reactions  their reactions on the picker stay a subset of their picks (a bot can't add one for them).
+//   to fix     the member is marked "to fix" (panel_heal) in the same batch as their new picks, BEFORE Discord is
+//              called, and the mark goes once Discord matches. A change that still fails stays marked: the gateway
+//              listener tries again (its alarm, the 5-minute cron poke), waiting longer each time, for 24 hours.
+export const HEAL_GUARD = 2 * MINUTE; // a change in progress: the heal pass looks at it after this (in case it crashed)
+export const HEAL_GIVE_UP = 24 * HOUR;
+export const HEAL_BATCH = 10; // members per heal pass
+export const healWait = (tries) => Math.min(HOUR, MINUTE * 2 ** Math.max(0, tries - 1));
+const REASON = 'PatchPing game picker: the member\'s picks';
+export const getHeal = (env, gid, uid) => env.DB.prepare('SELECT * FROM panel_heal WHERE guild_id = ?1 AND user_id = ?2').bind(gid, uid).first();
+const healStmt = (env, gid, uid, { mode = 'fix', reactions = [], tries = 0, next, first, error = null }) =>
+  env.DB.prepare(`INSERT INTO panel_heal (guild_id, user_id, mode, reactions, tries, next_at, first_at, error) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+    ON CONFLICT (guild_id, user_id) DO UPDATE SET mode = ?3, reactions = ?4, tries = ?5, next_at = ?6, first_at = ?7, error = ?8`)
+    .bind(gid, uid, mode, JSON.stringify(reactions), tries, next, first, error ? clip(error, 300) : null);
+const unhealStmt = (env, gid, uid) => env.DB.prepare('DELETE FROM panel_heal WHERE guild_id = ?1 AND user_id = ?2').bind(gid, uid);
+const whyRole = (r) => (r.code === MISSING_PERMS || r.status === 403 ? 'perms' : r.status === 404 || r.code === UNKNOWN_ROLE || r.status === 400 ? 'gone' : explain(r));
+const whyText = (why, role = null) => (why === 'perms' ? `PatchPing needs **Manage Roles**, and its own role must be above ${role ? `<@&${role}>` : 'the game roles'} (Server Settings → Roles: drag PatchPing above the game roles)`
+  : why === 'gone' ? `the role ${role ? `<@&${role}> ` : ''}no longer exists (pick or make another one on the dashboard)` : why);
+const ioBudget = (io) => ({ left: io.cap ?? PATIENCE });
+
+// a member's picker roles made to match their picks: ONE call. roles = the roles they hold when known (a reaction
+// event carries them), else Discord is asked. → { ok, given, taken, failed: [{ role, why }], gone? }
+export async function reconcileRoles(io, cfg, uid, picks, { roles = null, budget = ioBudget(io) } = {}) {
+  const out = { ok: true, given: [], taken: [], failed: [] };
+  const own = pickerRoles(cfg), want = rolesOf(cfg, picks);
+  const opt = { nap: io.sleep, budget, reason: REASON };
+  let have = Array.isArray(roles) ? roles.map(String) : null;
+  if (!have) {
+    const m = await patient(io.dc, 'GET', `/guilds/${cfg.gid}/members/${uid}`, undefined, { nap: io.sleep, budget });
+    if (m.status === 404 && m.code === UNKNOWN_MEMBER) return { ...out, gone: true };
+    if (!m.ok || !Array.isArray(m.data?.roles)) return { ...out, ok: false, failed: [{ role: null, why: explain(m) }] };
+    have = m.data.roles.map(String);
+  }
+  const add = want.filter((r) => !have.includes(r));
+  const remove = have.filter((r) => own.has(r) && !want.includes(r));
+  if (!add.length && !remove.length) return out;
+  const r = await patient(io.dc, 'PATCH', `/guilds/${cfg.gid}/members/${uid}`, { roles: [...have.filter((x) => !remove.includes(x)), ...add] }, opt);
+  io.touch?.(cfg.gid, uid);
+  if (r.ok) return { ...out, given: add, taken: remove };
+  if (r.status === 404 && r.code === UNKNOWN_MEMBER) return { ...out, gone: true };
+  if (r.status === 403 || r.status === 400) { // a role Discord won't let PatchPing give or take (above its own role, deleted): one by one, to know which
+    for (const [method, list, done] of [['PUT', add, out.given], ['DELETE', remove, out.taken]]) {
+      for (const role of list) {
+        const x = await patient(io.dc, method, `/guilds/${cfg.gid}/members/${uid}/roles/${role}`, undefined, opt);
+        if (x.ok) done.push(role);
+        else if (x.status === 404 && x.code === UNKNOWN_MEMBER) return { ...out, gone: true };
+        else out.failed.push({ role, why: whyRole(x) });
+      }
     }
-  }
-  if (out.failed.length && (await cooldown(io.env, 'rolefail:' + cfg.gid, 10 * MINUTE, io.now()))) {
-    const f = out.failed[0];
-    const why = f.why === 'perms' ? `PatchPing needs **Manage Roles**, and its own role must be above <@&${f.role}> (Server Settings → Roles: drag PatchPing above the game roles)`
-      : f.why === 'gone' ? `the role <@&${f.role}> no longer exists (pick or make another one on the dashboard)` : f.why;
-    await failureStmt(io.env, { guild: cfg.gid, user: uid, error: `The game picker couldn't change a member's roles: ${why}.` }, io.now()).run();
-  }
+    io.touch?.(cfg.gid, uid);
+  } else out.failed = [...add, ...remove].map((role) => ({ role, why: whyRole(r) }));
+  out.ok = !out.failed.length;
   return out;
+}
+
+// a role PatchPing isn't allowed to give, or one that was deleted: the admins are told at once (the server's
+// problems, at most every 10 minutes). Other failures (Discord asked to slow down) are tried again quietly.
+async function roleProblem(io, cfg, uid, failed) {
+  const f = failed.find((x) => x.why === 'perms' || x.why === 'gone');
+  if (!f || !(await cooldown(io.env, 'rolefail:' + cfg.gid, 10 * MINUTE, io.now()))) return;
+  await failureStmt(io.env, { guild: cfg.gid, user: uid, error: `The game picker couldn't change a member's roles: ${whyText(f.why, f.role)}.` }, io.now()).run();
+}
+
+// their reactions removed (each in the channel's line) → the ones Discord still refused (tried again later)
+async function removeReactions(io, cfg, uid, list) {
+  if (!list.length || !cfg.channel || !cfg.message) return [];
+  const res = await Promise.all(list.map((e) => io.q.removeUser(cfg.channel, cfg.message, e, uid).then((r) => [e, r])));
+  const left = [];
+  let perms = false;
+  for (const [e, r] of res) {
+    if (r.ok || r.status === 404) continue; // removed, or the picker / that reaction is gone
+    if (r.status === 403) { perms = true; continue; } // no Manage Messages: trying again wouldn't help
+    left.push(e);
+  }
+  if (perms && (await cooldown(io.env, 'reactfail:' + cfg.gid, 10 * MINUTE, io.now()))) {
+    await failureStmt(io.env, { guild: cfg.gid, user: uid, error: "The game picker couldn't remove a member's reaction: PatchPing needs **Manage Messages** in the picker's channel." }, io.now()).run();
+  }
+  return left;
+}
+
+// still not matching: tried again later (1, 2, 4 ... minutes, at most an hour apart) for 24 hours, then PatchPing
+// gives up and says so in the server's problems → when the next try is due (null = gave up)
+async function later(io, cfg, uid, { tries, first, reactions, why, role = null, mode = 'fix' }) {
+  const now = io.now(), text = whyText(why, role);
+  if (now - first >= HEAL_GIVE_UP) {
+    await io.env.DB.batch([unhealStmt(io.env, cfg.gid, uid), failureStmt(io.env, { guild: cfg.gid, user: uid, error: `The game picker gave up making <@${uid}>'s roles and reactions match their picks after 24 hours: ${text}. Their picks are saved; "Repair picker roles" on the dashboard (or /updates panel repair:True) tries again.` }, now)]);
+    return null;
+  }
+  const next = now + healWait(tries);
+  await healStmt(io.env, cfg.gid, uid, { mode, reactions, tries, next, first, error: text }).run();
+  return next;
+}
+
+// after a member's new picks are decided: saved together with a "to fix" mark (one batch, before Discord is called),
+// then their roles and reactions follow; the mark goes once Discord matches. save = the picks statement (null: the
+// picks didn't change); tidy = their reactions that may no longer match (each checked against the picks first).
+// → { given, taken, failed, left, heal (when the next try is due, null = nothing left to do), gone? }
+async function follow(io, cfg, uid, picks, { save = null, roles = null, tidy = [], withRoles = true, old, log = true, budget = ioBudget(io) } = {}) {
+  const { env } = io, now = io.now();
+  if (old === undefined) old = await getHeal(env, cfg.gid, uid);
+  const pending = uniqueEmoji([...parse(old?.reactions, []), ...tidy.map(textOf)]).filter((e) => !keeps(cfg, picks, e));
+  const first = old?.first_at ?? now;
+  await env.DB.batch([...(save ? [save] : []), healStmt(env, cfg.gid, uid, { reactions: pending, tries: old?.tries || 0, next: old ? Math.min(old.next_at, now + HEAL_GUARD) : now + HEAL_GUARD, first, error: old?.error || null })]);
+  const rr = withRoles ? await reconcileRoles(io, cfg, uid, picks, { roles, budget }) : { ok: true, given: [], taken: [], failed: [] };
+  if (log && rr.failed.length) await roleProblem(io, cfg, uid, rr.failed);
+  const left = rr.gone ? [] : await removeReactions(io, cfg, uid, pending);
+  if (rr.gone || (!rr.failed.length && !left.length)) { await unhealStmt(env, cfg.gid, uid).run(); return { ...rr, left: [], heal: null }; }
+  const f = rr.failed[0];
+  const heal = await later(io, cfg, uid, { tries: (old?.tries || 0) + 1, first, reactions: left, why: f ? f.why : 'Discord asked to slow down (a reaction)', role: f?.role || null });
+  return { ...rr, left, heal, gaveUp: heal === null };
+}
+
+// only reactions to remove (one that isn't on the picker, a locked member's new one): removed now, else marked
+async function tidyOnly(io, cfg, uid, list) {
+  const left = await removeReactions(io, cfg, uid, list.map(textOf));
+  if (!left.length) return null;
+  const old = await getHeal(io.env, cfg.gid, uid), now = io.now();
+  return later(io, cfg, uid, { tries: (old?.tries || 0) + 1, first: old?.first_at ?? now, reactions: uniqueEmoji([...parse(old?.reactions, []), ...left]), why: 'Discord asked to slow down (a reaction)', mode: old?.mode || 'fix' });
 }
 
 // the picker's DM subscriptions for a member: the games they pick (every picker game for All), or none.
@@ -178,14 +303,15 @@ async function dmHello(io, cfg, uid, picks) {
   return { ok: true };
 }
 
-// ---- a reaction on the picker. ev = { add, channel, message, user, emoji: { id, name }, name?, bot?, staff? }
-// → what happened (for the tests and the listener's counts)
+// ---- a reaction on the picker. ev = { add, channel, message, user, emoji: { id, name }, name?, bot?, staff?,
+// roles? (the roles they hold, from the reaction event; null = ask Discord) } → what happened (for the tests and the
+// listener's counts; heal = when PatchPing tries again, if Discord didn't follow yet)
 export async function onReaction(io, cfg, ev) {
-  const { env, q } = io, now = io.now();
+  const { env } = io, now = io.now();
   if (!cfg?.message || ev.message !== cfg.message) return { skip: 'not the picker' };
   if (ev.user === env.APP_ID || ev.bot) return { skip: 'a bot' }; // its own reactions (and other bots'): never acted on
   const t = targetOf(cfg, ev.emoji);
-  if (!t) { if (ev.add) q.removeUser(ev.channel, ev.message, ev.emoji, ev.user); return { skip: 'not a picker reaction', removed: !!ev.add }; }
+  if (!t) { if (!ev.add) return { skip: 'not a picker reaction' }; return { skip: 'not a picker reaction', removed: true, heal: await tidyOnly(io, cfg, ev.user, [ev.emoji]) }; }
   const row = await getPicks(env, cfg.gid, ev.user);
   const picks = readPicks(row);
   if (t.type === 'dm') return dmReaction(io, cfg, ev, row);
@@ -193,8 +319,8 @@ export async function onReaction(io, cfg, ev) {
   const locked = cfg.lock && !ev.staff && row?.first_at != null && now - row.first_at >= LOCK_GRACE;
   if (locked) {
     const matches = t.type === 'all' ? picks.has(ALL) : picks.has(t.game.id);
-    if (ev.add && !matches) q.removeUser(ev.channel, ev.message, ev.emoji, ev.user);
-    return { locked: true, undone: !!ev.add && !matches, picks: [...picks] };
+    const heal = ev.add && !matches ? await tidyOnly(io, cfg, ev.user, [ev.emoji]) : null;
+    return { locked: true, undone: !!ev.add && !matches, picks: [...picks], heal };
   }
   let next = new Set(picks), silly = false;
   const tidy = []; // this member's reactions the bot removes
@@ -210,16 +336,12 @@ export async function onReaction(io, cfg, ev) {
   } else if (ev.add) { next = new Set([ALL]); for (const x of cfg.games) if (picks.has(x.id)) tidy.push(x.emoji); }
   else { if (!picks.has(ALL)) return { skip: 'not on All', picks: [...picks] }; next = new Set(); }
 
-  const before = rolesOf(cfg, picks), after = rolesOf(cfg, next);
-  const add = after.filter((r) => !before.includes(r));
-  const again = t.type === 'game' ? t.game.role : cfg.allRole; // reacting again makes sure they have it
-  if (ev.add && after.includes(again) && !add.includes(again)) add.push(again);
-  const remove = before.filter((r) => !after.includes(r));
+  // saved first (with the "to fix" mark), then Discord follows: their roles in one call (reacting again also makes
+  // sure they hold it), the reactions that no longer match removed
   const dmGames = row?.dm ? await syncDm(io, cfg, ev.user, next, row, true) : undefined;
-  await savePicks(env, cfg.gid, ev.user, row, { picks: next, dm: !!row?.dm, dmGames, firstAt: row?.first_at ?? now, name: ev.name }, now);
-  const roles = await applyRoles(io, cfg, ev.user, add, remove);
-  for (const e of tidy) q.removeUser(ev.channel, ev.message, e, ev.user);
-  return { picks: [...next], add, remove, silly, tidied: tidy.length, failed: roles.failed };
+  const save = picksStmt(env, cfg.gid, ev.user, row, { picks: next, dm: !!row?.dm, dmGames, firstAt: row?.first_at ?? now, name: ev.name }, now);
+  const r = await follow(io, cfg, ev.user, next, { save, roles: ev.add ? ev.roles ?? null : null, tidy });
+  return { picks: [...next], add: r.given, remove: r.taken, silly, tidied: tidy.length, failed: r.failed, heal: r.heal };
 }
 
 async function dmReaction(io, cfg, ev, row) {
@@ -262,16 +384,109 @@ export async function setPicks(io, cfg, uid, wanted, { by = null, name = null } 
   const ids = new Set(cfg.games.map((x) => x.id));
   let next = new Set(wanted.includes(ALL) && cfg.allRole ? [ALL] : wanted.filter((x) => ids.has(x)));
   if (everyGame(cfg, next)) next = new Set([ALL]);
-  const before = rolesOf(cfg, picks), after = rolesOf(cfg, next);
-  const add = after.filter((r) => !before.includes(r)), remove = before.filter((r) => !after.includes(r));
   const dmGames = row?.dm ? await syncDm(io, cfg, uid, next, row, true) : undefined;
-  await savePicks(io.env, cfg.gid, uid, row, { picks: next, dm: !!row?.dm, dmGames, firstAt: row?.first_at ?? now, name, by }, now);
-  const roles = await applyRoles(io, cfg, uid, add, remove);
-  if (cfg.message && cfg.channel) {
-    for (const x of cfg.games) if (picks.has(x.id) && !next.has(x.id)) io.q.removeUser(cfg.channel, cfg.message, x.emoji, uid);
-    if (picks.has(ALL) && !next.has(ALL)) io.q.removeUser(cfg.channel, cfg.message, cfg.allEmoji, uid);
+  const save = picksStmt(io.env, cfg.gid, uid, row, { picks: next, dm: !!row?.dm, dmGames, firstAt: row?.first_at ?? now, name, by }, now);
+  const tidy = [...cfg.games.filter((x) => picks.has(x.id) && !next.has(x.id)).map((x) => x.emoji), ...(picks.has(ALL) && !next.has(ALL) ? [cfg.allEmoji] : [])];
+  const r = await follow(io, cfg, uid, next, { save, tidy });
+  return { ok: true, picks: [...next], add: r.given, remove: r.taken, failed: r.failed, heal: r.heal };
+}
+
+// ---- the heal pass: members marked "to fix" whose turn it is (the listener runs it on its alarm and on the cron's
+// poke; one member at a time through `line`, so it never crosses their own clicks)
+// → { tried, healed, failed, left (still marked), next (the earliest next try) }
+export async function healPass(io, { gid = null, limit = HEAL_BATCH, config = (g) => panelConfig(io.env, g), line = (k, fn) => fn() } = {}) {
+  const now = io.now();
+  const due = ((await (gid ? io.env.DB.prepare('SELECT guild_id, user_id FROM panel_heal WHERE guild_id = ?1 AND next_at <= ?2 ORDER BY next_at LIMIT ?3').bind(gid, now, limit)
+    : io.env.DB.prepare('SELECT guild_id, user_id FROM panel_heal WHERE next_at <= ?1 ORDER BY next_at LIMIT ?2').bind(now, limit)).all()).results) || [];
+  const out = { tried: due.length, healed: 0, failed: 0 };
+  for (const d of due) {
+    try {
+      const r = await line(`${d.guild_id}:${d.user_id}`, async () => healMember(io, await config(d.guild_id), d.user_id));
+      if (r.heal || r.failed?.length || r.left?.length) out.failed++; else if (!r.skip) out.healed++;
+    } catch (e) { out.failed++; console.error('picker heal', e?.stack || e?.message || e); }
   }
-  return { ok: true, picks: [...next], add, remove, failed: roles.failed };
+  const s = await (gid ? io.env.DB.prepare('SELECT MIN(next_at) AS t, COUNT(*) AS n FROM panel_heal WHERE guild_id = ?1').bind(gid) : io.env.DB.prepare('SELECT MIN(next_at) AS t, COUNT(*) AS n FROM panel_heal')).first();
+  out.left = s?.n || 0; out.next = s?.t ?? null;
+  return out;
+}
+
+// the one-time repair's picks (06/12, the owner's drifted picks): saved picks win, except saved picks that are
+// empty while they hold picker roles (Discord's roles are trusted then): the All role = All games (game roles drop),
+// else the game roles they hold (every game = All games)
+export function derivePicks(cfg, picks, roles) {
+  if ([...picks].some((x) => x === ALL || cfg.games.some((g) => g.id === x))) return picks;
+  const held = new Set(roles.map(String));
+  if (cfg.allRole && held.has(cfg.allRole)) return new Set([ALL]);
+  const next = new Set(cfg.games.filter((x) => held.has(x.role)).map((x) => x.id));
+  if (!next.size) return picks;
+  return everyGame(cfg, next) ? new Set([ALL]) : next;
+}
+
+// one marked member: (the repair: their picks decided from their roles first) roles and reactions made to match
+// their saved picks → like follow(), or { skip } / { gone }
+export async function healMember(io, cfg, uid) {
+  const { env } = io, now = io.now();
+  const h = await getHeal(env, cfg.gid, uid);
+  if (!h) return { skip: 'nothing to fix' };
+  if (h.next_at > now) return { skip: 'not due' }; // handled meanwhile (their own click came first)
+  if (!cfg.exists || (!cfg.games.length && !cfg.allRole)) { await unhealStmt(env, cfg.gid, uid).run(); return { skip: 'no picker' }; }
+  const budget = ioBudget(io);
+  const row = await getPicks(env, cfg.gid, uid);
+  let picks = readPicks(row), roles = null, save = null, changed = false;
+  if (h.mode === 'repair' && row) {
+    const m = await patient(io.dc, 'GET', `/guilds/${cfg.gid}/members/${uid}`, undefined, { nap: io.sleep, budget });
+    if (m.status === 404 && m.code === UNKNOWN_MEMBER) { await unhealStmt(env, cfg.gid, uid).run(); return { gone: true }; }
+    if (!m.ok || !Array.isArray(m.data?.roles)) return { failed: [{ why: explain(m) }], heal: await later(io, cfg, uid, { tries: h.tries + 1, first: h.first_at, reactions: parse(h.reactions, []), why: explain(m), mode: 'repair' }) };
+    roles = m.data.roles.map(String);
+    const d = derivePicks(cfg, picks, roles);
+    if (!sameSet(d, picks)) {
+      const dmGames = row.dm ? await syncDm(io, cfg, uid, d, row, true) : undefined;
+      save = picksStmt(env, cfg.gid, uid, row, { picks: d, dm: !!row.dm, dmGames, firstAt: row.first_at ?? now, name: null, by: row.by_staff || null }, now);
+      picks = d; changed = true;
+    }
+  }
+  const r = await follow(io, cfg, uid, picks, { save, roles, withRoles: !!row, old: h, log: false, budget });
+  return { ...r, picks: [...picks], changed };
+}
+
+// ---- "Repair picker roles" (the dashboard, /updates panel repair:True) and the one-time repair after 06/12: every
+// member with saved picks is marked "to fix", with the picker reactions they have now (Discord's reaction lists);
+// the heal pass then makes their roles and reactions match. derive: their picks are decided from their roles first
+// (derivePicks: the one-time repair only). Discord doesn't let PatchPing list a server's members (that needs the
+// privileged Server Members intent), so someone holding a picker role who never used the picker or /games can't be
+// found; people who reacted but have no saved picks (they reacted while the listener was away) are left as they are.
+// → { ok, queued, unsaved } | { ok: false, error, status }
+export async function repairPicker(io, cfg, { derive = false } = {}) {
+  const { env } = io, now = io.now();
+  if (!cfg.message || !cfg.channel) return { ok: false, error: 'the game picker is not posted', status: 404 };
+  const reacted = await reactionsByMember(io, cfg);
+  if (reacted.error) return { ok: false, error: reacted.error, status: reacted.status };
+  const saved = ((await env.DB.prepare('SELECT user_id FROM panel_picks WHERE guild_id = ?1').bind(cfg.gid).all()).results || []).map((r) => r.user_id);
+  const old = new Map(((await env.DB.prepare('SELECT * FROM panel_heal WHERE guild_id = ?1').bind(cfg.gid).all()).results || []).map((r) => [r.user_id, r]));
+  const st = saved.map((u) => { const o = old.get(u); return healStmt(env, cfg.gid, u, { mode: derive ? 'repair' : 'fix', reactions: uniqueEmoji([...parse(o?.reactions, []), ...(reacted.map.get(u) || [])]), tries: 0, next: now, first: o?.first_at ?? now }); });
+  for (let i = 0; i < st.length; i += 50) await env.DB.batch(st.slice(i, i + 50));
+  const known = new Set(saved);
+  return { ok: true, queued: saved.length, unsaved: [...reacted.map.keys()].filter((u) => !known.has(u)).length };
+}
+// who reacted with what on the picker (every reaction but "DM me"): Map(member → [emoji])
+async function reactionsByMember(io, cfg) {
+  const opt = { nap: io.sleep, budget: { left: PATIENCE } };
+  const m = await patient(io.dc, 'GET', `/channels/${cfg.channel}/messages/${cfg.message}`, undefined, opt);
+  if (!m.ok) return { error: explain(m), status: m.status };
+  const map = new Map();
+  for (const x of Array.isArray(m.data?.reactions) ? m.data.reactions : []) {
+    if (!x?.emoji || targetOf(cfg, x.emoji)?.type === 'dm' || (x.count || 0) <= (x.me ? 1 : 0)) continue;
+    const text = textOf(x.emoji);
+    let after = null;
+    for (let page = 0; page < 50; page++) { // 5,000 people per reaction at most
+      const r = await patient(io.dc, 'GET', `/channels/${cfg.channel}/messages/${cfg.message}/reactions/${emojiPath(x.emoji)}?limit=100${after ? `&after=${after}` : ''}`, undefined, opt);
+      if (!r.ok || !Array.isArray(r.data)) return { error: explain(r), status: r.status };
+      for (const u of r.data) if (u?.id && !u.bot && u.id !== io.env.APP_ID) { if (!map.has(u.id)) map.set(u.id, []); map.get(u.id).push(text); }
+      if (r.data.length < 100) break;
+      after = r.data[r.data.length - 1].id;
+    }
+  }
+  return { map };
 }
 
 // ---- the bot's own reactions on the picker: one per game (+ All, + DM me), in order; any other reaction is cleared
@@ -317,6 +532,31 @@ export async function setPicksSomewhere(io, gid, uid, picks, opts = {}) {
   const r = await setPicks(io, await panelConfig(io.env, gid), uid, picks, opts);
   await io.q.idle();
   return r;
+}
+// "Repair picker roles": in the listener (it works through the members in the background, one at a time), else here
+// → { ok, queued, unsaved, healed?, left? } | { ok: false, error }
+export async function repairSomewhere(io, gid) {
+  if (io.env.GATEWAY) {
+    try {
+      const r = await io.env.GATEWAY.get(io.env.GATEWAY.idFromName('gateway')).fetch(`https://gateway/repair?g=${gid}`, { method: 'POST' });
+      if (r.ok || r.status === 404) return await r.json();
+    } catch (e) { console.error('picker repair via the listener', e?.message || e); }
+  }
+  const cfg = await panelConfig(io.env, gid);
+  const r = await repairPicker(io, cfg);
+  if (!r.ok) return r;
+  const p = await healPass(io, { gid, config: async () => cfg });
+  await io.q.idle();
+  return { ...r, healed: p.healed, left: p.left };
+}
+// what an admin is told about a repair (/updates panel repair:True, the dashboard)
+export function repairText(r) {
+  if (!r?.ok) return `The repair couldn't start: ${r?.error || 'the listener could not be reached'}.`;
+  const s = (n, one, many) => `${n} ${n === 1 ? one : many}`, one = r.queued === 1;
+  const done = r.background ? `${one ? 'is' : 'are'} being checked now, a few at a time` : `${one ? 'was' : 'were'} checked (${r.healed} fixed${r.left ? `, ${r.left} still waiting for Discord` : ''})`;
+  return `${s(r.queued, 'member with saved picks', 'members with saved picks')} ${done}: their roles and reactions are made to match their picks (PatchPing keeps trying if Discord asks it to slow down).`
+    + (r.unsaved ? ` ${s(r.unsaved, 'member reacted', 'members reacted')} without saved picks (while PatchPing wasn't listening): left as they are; they can react again or use /games.` : '')
+    + " Members who hold a game role but never used the picker or /games can't be checked (Discord doesn't let PatchPing list a server's members).";
 }
 // tell the listener a server's picker settings changed (it keeps them a minute otherwise)
 export async function forgetSomewhere(env, gid) {

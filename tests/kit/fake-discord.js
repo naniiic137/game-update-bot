@@ -37,6 +37,8 @@ export function fakeDiscord() {
     reactionLog: [], // every reaction call: { method, channel, message, key, user, at }
     emojis: {}, // server → its own emojis
     noPerms: new Set(), // 'roles' | 'channels' | 'reactions' | 'giveRoles': refused with 50013
+    above: new Set(), // roles above PatchPing's own: giving or taking one is refused (50013), keeping it is fine
+    roleWrites: [], // every call that changes a member's roles: { method, guild, user, role?, roles?, reason, ok }
     clock: () => Date.now(),
     gone: new Set(), refuse: new Map(), kicked: new Set(), closedDms: new Set(), limits: [], down: false,
   };
@@ -54,18 +56,60 @@ export function fakeDiscord() {
     let r = list.find((x) => x.key === keyOf(emoji)); if (!r) { r = { key: keyOf(emoji), emoji: { id: emoji.id || null, name: emoji.name }, users: new Set() }; list.push(r); }
     r.users.add(user);
   };
-  async function extra(method, path, body) {
+  // a 429 the test asked for (s.limits: { kind, retry_after (s), reset? (s: x-ratelimit-reset-after, remaining 0) })
+  const limited = (kind) => {
+    const i = s.limits.findIndex((x) => x.kind === kind);
+    if (i < 0) return null;
+    const l = s.limits.splice(i, 1)[0];
+    return res(429, { message: 'You are being rate limited.', retry_after: l.retry_after, global: false }, l.reset != null ? { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset-after': String(l.reset) } : {});
+  };
+  const mayChange = (g, role) => !s.above.has(role) && !s.guilds[g]?.roles.find((x) => x.id === role)?.managed;
+  async function extra(method, path, body, headers) {
     let m;
+    const reason = headers.get('x-audit-log-reason');
     if (path === '/gateway/bot' && method === 'GET') return res(200, { url: 'wss://gateway.discord.gg', shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 } });
     if ((m = path.match(/^\/guilds\/(\d+)\/members\/(\d+)\/roles\/(\d+)$/)) && (method === 'PUT' || method === 'DELETE')) {
       const [, g, u, r] = m;
-      if (s.noPerms.has('giveRoles') || s.noPerms.has('roles')) return refused();
+      const w = { method, guild: g, user: u, role: r, reason, ok: false };
+      s.roleWrites.push(w);
+      const lim = limited('roles'); if (lim) return lim;
+      if (s.noPerms.has('giveRoles') || s.noPerms.has('roles') || !mayChange(g, r)) return refused();
       if (!s.guilds[g]?.roles.some((x) => x.id === r)) return res(404, { message: 'Unknown Role', code: 10011 });
       const mine = s.members[g]?.[u];
       if (!mine) return res(404, { message: 'Unknown Member', code: 10007 });
       if (method === 'PUT' && !mine.includes(r)) mine.push(r);
       if (method === 'DELETE' && mine.includes(r)) mine.splice(mine.indexOf(r), 1);
+      w.ok = true;
       return new Response(null, { status: 204 });
+    }
+    // a member's roles all at once (only the roles that change are checked, like Discord: keeping a managed role or
+    // one above the bot is fine)
+    if ((m = path.match(/^\/guilds\/(\d+)\/members\/(\d+)$/)) && method === 'PATCH') {
+      const [, g, u] = m;
+      const w = { method, guild: g, user: u, roles: body?.roles ? [...body.roles] : null, reason, ok: false };
+      s.roleWrites.push(w);
+      const lim = limited('member'); if (lim) return lim;
+      const mine = s.members[g]?.[u];
+      if (!mine) return res(404, { message: 'Unknown Member', code: 10007 });
+      if (Array.isArray(body?.roles)) {
+        const next = [...new Set(body.roles.map(String))];
+        if (next.some((r) => !s.guilds[g].roles.some((x) => x.id === r))) return res(400, { message: 'Invalid Form Body', code: 50035 });
+        const changed = [...next.filter((r) => !mine.includes(r)), ...mine.filter((r) => !next.includes(r))];
+        if (changed.length && (s.noPerms.has('giveRoles') || s.noPerms.has('roles') || changed.some((r) => !mayChange(g, r)))) return refused();
+        mine.splice(0, mine.length, ...next);
+      }
+      w.ok = true;
+      return res(200, { user: { id: u }, roles: [...mine] });
+    }
+    // who reacted with one emoji (sorted by id, ?limit=&after=)
+    if ((m = path.match(/^\/channels\/(\d+)\/messages\/(\d+)\/reactions\/([^/?]+)\?(.*)$/)) && method === 'GET') {
+      const [, ch, id, seg, qs] = m;
+      const lim = limited('reactionList'); if (lim) return lim;
+      if (!msgOf(ch, id)) return res(404, { message: 'Unknown Message', code: 10008 });
+      const p = new URLSearchParams(qs), after = p.get('after');
+      const r = (s.reactions.get(id) || []).find((x) => x.key === keyOf(emojiFrom(seg)));
+      const users = [...(r?.users || [])].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1)).filter((x) => !after || BigInt(x) > BigInt(after)).slice(0, Number(p.get('limit') || 25));
+      return res(200, users.map((x) => ({ id: x, username: 'u' + x.slice(-2), ...(x === APP ? { bot: true } : {}) })));
     }
     if ((m = path.match(/^\/guilds\/(\d+)\/roles$/)) && method === 'POST') {
       if (s.noPerms.has('roles')) return refused();
@@ -111,7 +155,7 @@ export function fakeDiscord() {
     return null;
   }
   s.handle = async (method, path, body, headers = new Headers()) => {
-    s.calls.push({ method, path, body });
+    s.calls.push({ method, path, body, reason: headers.get('x-audit-log-reason') });
     if (s.down) return res(503, { message: 'Service unavailable' });
     let m;
     // ---- OAuth2 (the website's "Sign in with Discord"): only with the pretend client secret and a known code
@@ -128,6 +172,7 @@ export function fakeDiscord() {
     if (path === '/users/@me' && method === 'GET') return bearer && s.users[bearer[1]] ? res(200, s.users[bearer[1]]) : res(401, { message: '401: Unauthorized', code: 0 });
     if (path === '/users/@me/guilds' && method === 'GET') return bearer ? res(200, s.userGuilds[bearer[1]] || []) : res(401, { message: '401: Unauthorized', code: 0 });
     if ((m = path.match(/^\/guilds\/(\d+)\/members\/(\d+)$/)) && method === 'GET') {
+      const lim = limited('memberGet'); if (lim) return lim;
       if (s.kicked.has(m[1]) || !s.guilds[m[1]]) return res(403, { message: 'Missing Access', code: 50001 });
       const roles = s.members[m[1]]?.[m[2]];
       return roles ? res(200, { user: { id: m[2] }, roles }) : res(404, { message: 'Unknown Member', code: 10007 });
@@ -162,7 +207,7 @@ export function fakeDiscord() {
       s.edits.push({ token: m[2], ...body });
       return res(200, { id: String(++n), ...body });
     }
-    const more = await extra(method, path, body);
+    const more = await extra(method, path, body, headers);
     if (more) return more;
     if ((m = path.match(/^\/users\/(\d+)$/)) && method === 'GET') return s.users[m[1]] ? res(200, s.users[m[1]]) : res(404, { message: 'Unknown User', code: 10013 });
     return res(404, { message: 'Not found (pretend Discord)', code: 0 });

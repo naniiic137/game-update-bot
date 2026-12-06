@@ -8,7 +8,7 @@
 //   in DMs       everyone: /updates dm (their own DM updates), /updates test where:dm (a test DM) and /updates help.
 //   the game picker's staff role (05/12) may also use /updates picks (a member's picks), and nothing else.
 import { makeDiscord, editOriginal, explain, CANNOT_DM } from './discord.js';
-import { ALL, makeIo, panelConfig, getPanel, savePanel, postPanel, refreshPanel, forgetSomewhere, makeChannel, makeRoles, getPicks, setPicksSomewhere, permsHelp, missingOf, LOCK_GRACE, isLocked, setDmFor } from './panel.js';
+import { ALL, makeIo, panelConfig, getPanel, savePanel, postPanel, refreshPanel, forgetSomewhere, makeChannel, makeRoles, getPicks, setPicksSomewhere, repairSomewhere, repairText, permsHelp, missingOf, LOCK_GRACE, isLocked, setDmFor } from './panel.js';
 import { parseEmoji } from './emoji.js';
 import { makeNet, steamSearch } from './sources.js';
 import { testEmbed, GENERIC_TEST, DM_TEST_TEXT, GENERIC_DM_TEST } from './embeds.js';
@@ -287,6 +287,7 @@ async function panelCommand(env, i, ctx, o, gid) {
     if (r.warn.length) lines.push(`⚠️ Without **${r.warn.join(', ')}** PatchPing can't tidy members' reactions (the lock, picking every game). Re-invite it from \`/updates help\` to add it.`);
     if (r.sync && r.sync.ok === false && r.sync.error) lines.push(`⚠️ Some of the picker's reactions couldn't be added: ${r.sync.error}.`);
     if (saved.lock) lines.push(`🔒 Members get ${LOCK_GRACE / MINUTE} minutes from their first reaction, then their picks are final. Staff change them with \`/updates picks\` or on the website.`);
+    if (o.repair?.value) { const rp = await repairSomewhere(makeIo(env, dc), gid); lines.push(`🔧 **Repair:** ${repairText(rp)}`); }
     return { content: clip(lines.join('\n'), 1900) };
   });
   return DEFERRED;
@@ -572,7 +573,7 @@ const HELP = (env) => [
   "**In a server, PatchPing is for its admins** (Manage Server or Administrator): other members don't see `/updates`, and the bot answers no one else. A server owner can change who sees the command in **Server Settings → Integrations → PatchPing**; the settings still need Manage Server.",
   '`/updates setup` pick the channel (`create:True` makes a #game-updates channel where members read and react, never type) · `/updates games` turn games on or off · `/updates add` add any Steam game or a feed',
   "`/updates channel` a game's own channel · `/updates ping` mention a role (`make:True` makes one) · `/updates web` manage it all on the website",
-  `**Game picker:** \`/updates panel\` posts a message where members react to get a game's role (it makes the roles). Picking every game = **All games**. \`lock:on\` = members pick once (${LOCK_GRACE / MINUTE} minutes), then only staff change it with \`/updates picks\`. \`dm:on\` adds a 📩 reaction: their games in DMs too.`,
+  `**Game picker:** \`/updates panel\` posts a message where members react to get a game's role (it makes the roles). Picking every game = **All games**. \`lock:on\` = members pick once (${LOCK_GRACE / MINUTE} minutes), then only staff change it with \`/updates picks\`. \`dm:on\` adds a 📩 reaction: their games in DMs too. \`repair:True\` makes members' roles match their picks.`,
   "`/updates test` a test message: `ping:True` really mentions the game's role, `where:dm` sends you a test DM · `/updates list` what this server follows",
   '',
   '**For everyone:** `/games` in a server picks your games there (their roles, the same as reacting on the game picker; `DM me my games` too). `/games` in your DMs with PatchPing = your DM games.',

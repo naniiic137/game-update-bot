@@ -7,7 +7,7 @@ import { serverGames } from './store.js';
 import { gatewayStatus } from './gateway.js';
 import {
   ALL, LOCK_GRACE, makeIo, panelConfig, savePanel, postPanel, refreshPanel, makeChannel, makeRoles, getPicks,
-  setPicksSomewhere, missingOf, permNames, PICKER_NEEDS, PICKER_WANTS,
+  setPicksSomewhere, repairSomewhere, repairText, missingOf, permNames, PICKER_NEEDS, PICKER_WANTS,
 } from './panel.js';
 import { json, ID, parse, MINUTE } from './util.js';
 
@@ -152,6 +152,11 @@ async function route(env, a, p, method, body, url, getMeta) {
     await refreshPanel(io, gid);
     const fresh = await getMeta(true);
     return json({ ok: true, made: r.made, reused: r.reused, failed: r.failed, mentionable: r.mentionable, role: body.id ? r.roles[body.id] || null : null, roles: fresh.roles, games: await serverGames(env, gid), picker: await view(env, gid, fresh) });
+  }
+  if (p === '/panel/repair') { // "Repair picker roles": every member's roles and reactions made to match their saved picks
+    const r = await repairSomewhere(io, gid);
+    if (!r.ok) return bad(repairText(r), /not posted/.test(r.error || '') ? 400 : 502);
+    return answer(env, gid, getMeta, { repair: r, text: repairText(r) });
   }
   if (p === '/picks') { // { user, picks: [game ids] | ["*all"] }: staff change a member's picks
     if (!isId(body.user) || !Array.isArray(body.picks) || body.picks.length > 30) return bad('Pick a member and their games.');

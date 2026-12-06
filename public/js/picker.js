@@ -127,6 +127,10 @@ export function pickerSection(ctx) {
     mkCh.addEventListener('click', () => busy(mkCh, () => save('/panel/make-channel', {}, (r) => (r.existed ? 'Already made: ' : 'Made ') + (ctx.chName(r.channel) || 'the channel') + ' (members read and react, never type)')));
     const mkRoles = h('button.btn.btn-ghost', { type: 'button' }, 'Make roles');
     mkRoles.addEventListener('click', () => busy(mkRoles, () => save('/panel/make-roles', {}, (r) => (r.made.length ? `Made ${r.made.length} role${r.made.length === 1 ? '' : 's'}` : 'Every game already has a role') + (r.mentionable && r.made.length ? ' (mentionable, so the bot can ping them)' : ''))));
+    // 06/12: members' roles and reactions made to match their saved picks again (PatchPing also does it by itself)
+    const repair = p.posted ? h('button.btn.btn-ghost', { type: 'button', title: "Makes every member's game roles and reactions match their saved picks (the picks shown below)" }, 'Repair picker roles') : null;
+    const repaired = (r) => { const n = r.repair?.queued || 0, u = r.repair?.unsaved || 0; return `Repair started: ${n} member${n === 1 ? '' : 's'} with saved picks ${r.repair?.background ? 'being checked' : 'checked'}` + (u ? ` · ${u} reacted without saved picks (left as they are)` : ''); };
+    repair?.addEventListener('click', () => busy(repair, () => save('/panel/repair', {}, repaired)));
     const missing = p.missing.length ? h('div.notice.warn', {}, h('span', {}, `PatchPing is missing ${p.missing.join(', ')} here, so the picker can't do everything. Switch them on in Server Settings → Roles → PatchPing, or re-invite it (your settings stay).`),
       p.reinvite ? h('a.btn.btn-ghost.btn-small', { href: p.reinvite, target: '_blank', rel: 'noopener noreferrer' }, 'Re-invite PatchPing') : null) : null;
     const channels = ctx.data.channels.map((c) => [c.id, (c.type === 5 ? '📢 ' : '# ') + c.name]);
@@ -146,7 +150,7 @@ export function pickerSection(ctx) {
       h('div.panel-head', {}, h('h2', { id: 'picker-h' }, 'Game picker'), status, live, h('span.muted', { style: 'flex-basis:100%' }, 'A message where members react to get a game\'s role. Members can also use /games. Picking every game = All games.')),
       h('div.panel-body', {}, missing || '',
         h('div.picker-grid', {}, h('div', { style: 'min-width:0' }, preview(p), counts), settings),
-        h('div.btn-row', { style: 'margin-top:14px' }, post, mkCh, mkRoles),
+        h('div.btn-row', { style: 'margin-top:14px' }, post, mkCh, mkRoles, repair),
         h('div.group-title', { style: 'margin-top:18px' }, `Games on the picker (at most ${p.cap})`), gameRows(p),
         h('div.group-title', { style: 'margin-top:18px' }, 'Member picks'), membersBlock(p)));
   }
