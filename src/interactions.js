@@ -9,7 +9,7 @@
 //                (the latest update of each of their DM games, again) and /updates help.
 //   the game picker's staff role (05/12) may also use /updates picks (a member's picks), and nothing else.
 import { makeDiscord, editOriginal, explain, CANNOT_DM } from './discord.js';
-import { ALL, makeIo, panelConfig, getPanel, savePanel, postPanel, refreshPanel, forgetSomewhere, makeChannel, makeRoles, getPicks, setPicksSomewhere, repairSomewhere, repairText, permsHelp, missingOf, LOCK_GRACE, isLocked, setDmFor } from './panel.js';
+import { ALL, makeIo, panelConfig, getPanel, savePanel, postPanel, refreshPanel, forgetSomewhere, makeChannel, makeRoles, getPicks, setPicksSomewhere, repairSomewhere, repairText, permsHelp, missingOf, LOCK_GRACE, isLocked, setDmFor, pickerChannelFlow, OPEN_ID } from './panel.js';
 import { parseEmoji } from './emoji.js';
 import { makeNet, steamSearch } from './sources.js';
 import { testEmbed, GENERIC_TEST, DM_TEST_TEXT, GENERIC_DM_TEST } from './embeds.js';
@@ -96,8 +96,10 @@ export async function handleInteraction(env, i, ctx, origin) {
   if (i.type === 1) return { type: 1 };
   const gid = i.guild_id || null;
   // in a server: managers only, whatever was pressed or typed (an old message's menu or button included)
-  // /games and its menu: for everyone (each person only ever changes their own picks)
+  // /games, its menu, and the picker's "Pick my games" button (m:open): for everyone (each person only ever changes
+  // their own picks)
   if (i.type === 2 && i.data?.name === 'games') return gamesCommand(env, i, origin);
+  if (i.type === 3 && i.data?.custom_id === OPEN_ID) return gamesCommand(env, i, origin);
   if (i.type === 3 && /^m:(pick|dm)$/.test(i.data?.custom_id || '')) return memberComponent(env, i, ctx);
   if (gid && !canManage(i) && !(await staffMayPick(env, i))) return i.type === 4 ? { type: 8, data: { choices: [] } } : reply(NOT_ADMIN);
   if (i.type === 4) return autocomplete(env, i);
@@ -272,18 +274,31 @@ async function panelCommand(env, i, ctx, o, gid) {
   }
   const chosen = o.channel ? i.data.resolved?.channels?.[o.channel.value] : null;
   if (o.channel && (!chosen || !TEXT.has(chosen.type))) return reply('Pick a text or announcement channel.');
+  const create = !!o.create?.value; // 06/12: the picker's own channel at the top
+  if (create && o.channel) return reply('Give **either** `channel` (a channel you have) **or** `create:True` (its own new channel).');
+  const perms = appPerms(i);
+  if (create) { const miss = missingOf(perms, ['MANAGE_CHANNELS']); if (miss.length) { const h = permsHelp(env, gid, miss, 'make the picker channel'); return reply(h.content, { components: h.components }); } }
   await ensureGuild(env, gid, null);
   const saved = await savePanel(env, gid, patch);
-  const perms = appPerms(i);
   const summary = `**Lock:** ${onOff(saved.lock)} · **DM me:** ${onOff(saved.dm)} · **Ping All:** ${onOff(saved.ping_all)}${saved.staff_role_id ? ` · **Staff:** <@&${saved.staff_role_id}>` : ''}`;
   defer(ctx, env, i, async (dc) => {
     await forgetSomewhere(env, gid);
-    const r = await postPanel(makeIo(env, dc), gid, { channel: chosen?.id || null, perms });
+    const io = makeIo(env, dc);
+    const r = create ? await pickerChannelFlow(io, gid, { perms }) : await postPanel(io, gid, { channel: chosen?.id || null, perms, pin: true });
     if (!r.ok) {
-      if (r.missing) { const h = permsHelp(env, gid, r.missing, 'post the game picker'); return { ...h, content: `Saved: ${summary}\n\n` + h.content }; }
-      return { content: `Saved: ${summary}\n❌ The game picker couldn't be posted: ${r.error}.` };
+      const what = create && !r.picker ? 'make the picker channel' : 'post the game picker';
+      if (r.missing) { const h = permsHelp(env, gid, r.missing, what); return { ...h, content: `Saved: ${summary}\n\n` + h.content }; }
+      return { content: `Saved: ${summary}\n❌ ${create && !r.picker ? "The picker channel couldn't be made" : "The game picker couldn't be posted"}: ${r.error}.` };
     }
     const lines = [`✅ Game picker ${r.created ? 'posted in' : 'updated in'} <#${r.channel}>: ${r.cfg.games.length} game${r.cfg.games.length === 1 ? '' : 's'}${r.cfg.allRole ? ' + All games' : ''}${r.cfg.dm ? ' + DM me' : ''}.`, summary];
+    if (r.picker) {
+      const where = r.picker.category ? 'its category' : "the server's channel list";
+      lines.push(r.picker.existed ? `🎮 Its own channel is still <#${r.picker.channel}> (members read, react and press **Pick my games**, never type).`
+        : `🎮 Made <#${r.picker.channel}>${r.picker.top ? ` at the top of ${where}` : ''}: members read, react and press **Pick my games**, never type.${r.picker.top ? '' : ` ⚠️ It couldn't be moved to the top (${r.picker.topError}): drag it there.`}`);
+    }
+    if (r.pin?.ok) lines.push(`📌 Pinned in <#${r.channel}>: members find it under **Pins**.`);
+    else if (r.pin?.note) lines.push(`📌 Not pinned: ${r.pin.note}.`);
+    if (r.cfg.shared) lines.push(`ℹ️ The picker shares <#${r.channel}> with update posts, so each new post pushes it up. \`/updates panel create:True\` moves it to its own channel at the top (nothing moves until you run it).`);
     if (r.madeChannel) lines.push(`Made <#${r.madeChannel}> for it (members read and react, never type).`);
     if (r.made?.made.length) lines.push(`Made ${r.made.made.length} role${r.made.made.length === 1 ? '' : 's'}: ${clip(r.made.made.join(', '), 600)}.` + (r.made.mentionable ? MENTIONABLE_NOTE : ''));
     if (r.made?.failed.length) lines.push(`⚠️ Some roles couldn't be made: ${clip(r.made.failed.join('; '), 400)}`);
@@ -334,9 +349,11 @@ function memberMessage(cfg, row, { locked = false, note = '' } = {}) {
   const how = locked ? LOCKED_TEXT : `Pick in the menu: you get each game's role, and its updates mention you.${cfg.allRole ? ' Picking every game puts you on **All games**.' : ''}${cfg.lock ? ` 🔒 Your picks are final ${LOCK_GRACE / MINUTE} minutes after your first pick.` : ''}`;
   return { content: clip(`${note ? note + '\n' : ''}**Your games here** (only you see this): ${safe(names)}${row?.dm ? ' · 📩 in your DMs too' : ''}\n${how}`, 1900), components: rows };
 }
+// also the picker's "Pick my games" button (m:open): the same private menu, as a new private answer (the picker
+// itself never changes)
 async function gamesCommand(env, i, origin) {
   const gid = i.guild_id || null, uid = userOf(i);
-  if (!gid) return dmCommand(env, i, {}, uid, null, siteOf(env, origin)); // in DMs: their DM games
+  if (!gid) return i.type === 3 ? reply('This button is out of date. Run `/games` again.') : dmCommand(env, i, {}, uid, null, siteOf(env, origin)); // in DMs: their DM games
   if (!installedHere(i)) return notHere(env, gid);
   const cfg = await panelConfig(env, gid);
   if (!cfg.games.length) return reply(canManage(i) ? "No game has a role here yet, so there's nothing to pick. Post the game picker with `/updates panel` (it makes the roles)." : "This server hasn't set up game roles yet, so there's nothing to pick here. Ask an admin (they run `/updates panel`). You can still get updates in your DMs: use `/games` in your DMs with PatchPing.");
@@ -599,15 +616,15 @@ async function autocomplete(env, i) {
 const HELP = (env) => [
   '**PatchPing** posts a message when a game gets an update: Fortnite, VALORANT, CS2, Deadlock, Minecraft, League of Legends, Roblox, many Steam games, and any Steam game or feed you add.',
   '',
-  "**In a server, PatchPing is for its admins** (Manage Server or Administrator): members don't see `/updates` and the bot answers no one else (**Server Settings → Integrations → PatchPing** changes who sees it, not who may use it).",
+  "**In a server, PatchPing is for its admins** (Manage Server or Administrator): members don't see `/updates` and it answers no one else (**Server Settings → Integrations** changes who sees it, not who may use it).",
   '`/updates setup` pick the channel (`create:True` makes a #game-updates channel: members read and react) · `/updates games` turn games on or off · `/updates add` add any Steam game or a feed',
   "`/updates channel` a game's own channel · `/updates ping` mention a role (`make:True` makes one) · `/updates web` the website dashboard",
-  `**Game picker:** \`/updates panel\` posts a message: members react to get a game's role (it makes the roles). Picking every game = **All games**. \`lock:on\` = members pick once (${LOCK_GRACE / MINUTE} min), then only staff, with \`/updates picks\`. \`dm:on\` adds a 📩 reaction: their games in DMs too. \`repair:True\` makes members' roles match their picks.`,
+  `**Game picker:** \`/updates panel\` posts and pins a message: members react or press **Pick my games** to get a game's role (it makes the roles). \`create:True\` moves it to its own read-only channel at the top. Every game = **All games**. \`lock:on\` = members pick once (${LOCK_GRACE / MINUTE} min), then only staff (\`/updates picks\`). \`dm:on\` adds a 📩 reaction: their games in DMs too. \`repair:True\` re-syncs members' roles with their picks.`,
   "`/updates test` a test message (`ping:True` mentions the game's role, `where:dm` a test DM to you) · `/updates list` what this server follows",
   "`/updates latest` re-sends each game's latest update, marked as old (`ping:True` pings, `where:here` posts here)",
   '',
-  '**For everyone:** `/games` in a server picks your games there (their roles, like reacting on the game picker; `DM me my games` too). `/games` in your DMs = your DM games.',
+  "**For everyone:** `/games` in a server picks your games there (the picker's roles; `DM me my games` too). In your DMs: your DM games.",
   '**In your DMs with PatchPing** (anyone): `/updates dm` or `/games` pick games · `/updates test where:dm` check that DMs reach you · `/updates latest` their latest updates again',
   '',
-  `Add the bot to another server, or again here for the game picker's permissions (Manage Roles, Manage Channels, Add Reactions, Manage Messages, Read Message History): ${inviteUrl(env.APP_ID)}`,
+  `Add the bot to another server, or again here for the game picker's permissions (roles, channels, reactions, messages): ${inviteUrl(env.APP_ID)}`,
 ].join('\n');

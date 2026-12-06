@@ -64,6 +64,7 @@ export const COMMAND = {
         { type: 3, name: 'ping_all', description: 'Update posts also mention the All games role (default on)', choices: ON_OFF },
         { type: 8, name: 'staff', description: "Besides Manage Server, this role may change members' picks" },
         { type: 5, name: 'repair', description: "True: make every member's roles and reactions match their saved picks again" },
+        { type: 5, name: 'create', description: 'True: move the picker to its own read-only channel at the top, pinned' },
       ] },
     { type: 1, name: 'picks', description: "See or change a member's picks on the game picker (staff)",
       options: [{ type: 6, name: 'member', description: 'The member', required: true }] },

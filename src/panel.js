@@ -54,7 +54,7 @@ export const permsHelp = (env, gid, missing, what = 'do that') => ({
 
 // ---- the picker's settings (one row per server)
 export const getPanel = (env, gid) => env.DB.prepare('SELECT * FROM panels WHERE guild_id = ?1').bind(gid).first();
-const COLS = ['channel_id', 'message_id', 'lock', 'dm', 'ping_all', 'all_role_id', 'all_emoji', 'dm_emoji', 'staff_role_id', 'made_channel_id'];
+const COLS = ['channel_id', 'message_id', 'lock', 'dm', 'ping_all', 'all_role_id', 'all_emoji', 'dm_emoji', 'staff_role_id', 'made_channel_id', 'picker_channel_id', 'pinned_id', 'pin_tried_id', 'pin_note'];
 export async function savePanel(env, gid, patch, now = Date.now()) {
   const keys = Object.keys(patch).filter((k) => COLS.includes(k));
   const val = (v) => (typeof v === 'boolean' ? (v ? 1 : 0) : v ?? null);
@@ -70,12 +70,15 @@ export async function savePanel(env, gid, patch, now = Date.now()) {
 //   noRole   games that would be shown but have no role yet (posting the picker makes them)
 //   left     games that don't fit (Discord's 20 reactions)
 //   all      every game that could be on it, with the emoji it gets (the dashboard's list)
+//   shared   06/12: the posted picker is in a channel update posts also go to (each new post pushes it up)
 export async function panelConfig(env, gid, list = null) {
   const [row, g] = await Promise.all([getPanel(env, gid), getGuild(env, gid)]);
   const p = row || {};
   const dm = row ? !!row.dm : true;
   const allEmoji = p.all_emoji || ALL_EMOJI, dmEmoji = p.dm_emoji || DM_EMOJI;
-  const games = (list || (await serverGames(env, gid))).filter((x) => x.enabled && x.onPanel);
+  const every = list || (await serverGames(env, gid));
+  const posts = new Set([g?.channel_id, ...every.filter((x) => x.enabled).map((x) => x.channel || g?.channel_id)].filter(Boolean));
+  const games = every.filter((x) => x.enabled && x.onPanel);
   // a game's own emoji, else its default, else the next free one from the pool: never twice on one picker
   const used = new Set([keyOf(allEmoji), ...(dm ? [keyOf(dmEmoji)] : [])]);
   const all = games.map((x) => { const k = x.emoji && keyOf(x.emoji); if (k && !used.has(k)) { used.add(k); return { ...x, pick: x.emoji, own: true }; } return { ...x, pick: null, own: false }; });
@@ -87,6 +90,8 @@ export async function panelConfig(env, gid, list = null) {
     gid, exists: !!row, channel: p.channel_id || null, message: p.message_id || null, updateChannel: g?.channel_id || null,
     lock: !!p.lock, dm, pingAll: row ? !!row.ping_all : true, allRole: p.all_role_id || null, staffRole: p.staff_role_id || null,
     allEmoji, dmEmoji, madeChannel: p.made_channel_id || null, cap,
+    pickerChannel: p.picker_channel_id || null, pinned: !!p.message_id && p.pinned_id === p.message_id, pinNote: p.pin_note || null,
+    shared: !!(p.message_id && p.channel_id && posts.has(p.channel_id)),
     games: fits.filter((x) => x.role).map(view), noRole: fits.filter((x) => !x.role).map(view),
     left: all.filter((x) => !fits.includes(x)).map(view), all: all.map((x) => ({ ...view(x), own: x.own, fits: fits.includes(x) })),
   };
@@ -112,11 +117,20 @@ export function panelEmbed(cfg) {
   const how = cfg.lock ? `🔒 **You pick once.** Your picks are final ${LOCK_GRACE / MINUTE} minutes after your first reaction; to change them later, ask the staff.` : 'Remove a reaction to stop that game.';
   return {
     title: '🎮 Pick your games',
-    description: clip(['React to get pinged when a game you play gets an update.', '', ...lines, ...(extra.length ? ['', ...extra] : []), '', how].join('\n'), 4000),
+    description: clip(['React to get pinged when a game you play gets an update, or press **Pick my games** below.', '', ...lines, ...(extra.length ? ['', ...extra] : []), '', how].join('\n'), 4000),
     color: COLOR,
     footer: { text: cfg.allRole && cfg.games.length >= 2 ? 'PatchPing · picking every game puts you on All games' : 'PatchPing' },
   };
 }
+
+// 06/12: the picker message itself: the embed, and a "Pick my games" button that opens the same private menu as /games
+// (src/interactions.js, custom_id m:open), for anyone, so a new member needs neither reactions nor the command
+export const OPEN_ID = 'm:open';
+export const panelBody = (cfg) => ({
+  embeds: [panelEmbed(cfg)],
+  components: [{ type: 1, components: [{ type: 2, style: 1, custom_id: OPEN_ID, label: 'Pick my games', emoji: { name: '🎮' } }] }],
+  allowed_mentions: { parse: [] },
+});
 
 // ---- a member's picks
 export const getPicks = (env, gid, uid) => env.DB.prepare('SELECT * FROM panel_picks WHERE guild_id = ?1 AND user_id = ?2').bind(gid, uid).first();
@@ -640,10 +654,69 @@ export async function makeRoles(io, gid, { games = [], all = false, perms = null
   return out;
 }
 
+// ---- 06/12: the picker's own channel ("🎮・pick-your-games"): read-only like the update channel (members read,
+// react and press the button; never type or make threads), at the TOP of the update channel's category (or of the
+// server's channel list when it has none), so a new member sees it first and update posts never push it up.
+export const PICKER_CHANNEL = '🎮・pick-your-games';
+export const PICKER_TOPIC = 'Pick the games you want updates for: react below, press Pick my games, or type /games anywhere.';
+const TEXTISH = new Set([0, 5, 15, 16]); // Discord lists text, announcement, forum and media channels above voice ones
+const byPosition = (a, b) => ((a.position ?? 0) - (b.position ?? 0)) || (BigInt(a.id) < BigInt(b.id) ? -1 : 1);
+// → { ok, channel, existed?, category, top, topError? } | { ok: false, missing?, error }
+export async function makePickerChannel(io, gid, { perms = null } = {}) {
+  const { env, dc } = io;
+  if (missingOf(perms, ['MANAGE_CHANNELS']).length) return { ok: false, missing: ['MANAGE_CHANNELS'] };
+  const row = await getPanel(env, gid);
+  if (row?.picker_channel_id) { // made before and still there: that one (running it twice keeps one channel)
+    const c = await dc('GET', `/channels/${row.picker_channel_id}`);
+    if (c.ok) return { ok: true, channel: c.data.id, existed: true, category: c.data.parent_id || null, top: true };
+  }
+  const list = await dc('GET', `/guilds/${gid}/channels`);
+  if (!list.ok) return { ok: false, error: explain(list) };
+  const chans = Array.isArray(list.data) ? list.data : [];
+  const g = await getGuild(env, gid);
+  const parent = chans.find((c) => c.id === g?.channel_id)?.parent_id || null;
+  perms = (await botPerms(dc, env, gid)) ?? perms; // the server-wide ones (the overwrites can't go past them)
+  const r = await dc('POST', `/guilds/${gid}/channels`, { name: PICKER_CHANNEL, type: 0, topic: PICKER_TOPIC, position: 0, ...(parent ? { parent_id: parent } : {}), permission_overwrites: channelOverwrites(gid, env.APP_ID, perms) });
+  if (!r.ok) return refused(r, 'MANAGE_CHANNELS');
+  await savePanel(env, gid, { picker_channel_id: r.data.id });
+  // the top: the new channel first, then the other text channels next to it in the order they had
+  const after = chans.filter((c) => c.id !== r.data.id && TEXTISH.has(c.type) && (c.parent_id || null) === parent).sort(byPosition);
+  const pos = await dc('PATCH', `/guilds/${gid}/channels`, [{ id: r.data.id, position: 0 }, ...after.map((c, n) => ({ id: c.id, position: n + 1 }))]);
+  return { ok: true, channel: r.data.id, category: parent, top: pos.ok, ...(pos.ok ? {} : { topError: explain(pos) }) };
+}
+
+// ---- 06/12: the picker is pinned wherever it is posted (one click away under Pins). Needs Pin Messages (Discord
+// split it from Manage Messages in 2025); without it the pin is skipped and the reason kept (pin_note).
+// force: an admin posted or moved it (/updates panel, the dashboard): tried again even if it failed before; else
+// (an automatic update) once per picker message, and an unpin by hand is left alone.
+const PIN_MAX = 30003; // Discord: the channel already has the most pins it allows
+const pinNoteOf = (r, ch) => (r.code === MISSING_PERMS || r.status === 403 ? `PatchPing needs **Pin Messages** (or **Manage Messages**) in <#${ch}> to pin it`
+  : r.code === PIN_MAX ? `<#${ch}> already has the most pins Discord allows (unpin an old one, then update the picker)` : explain(r));
+async function pinPanel(io, gid, channel, message, { perms = null, force = false, live = undefined } = {}) {
+  const row = await getPanel(io.env, gid);
+  if (live === true || (row?.pinned_id === message && live !== false)) { // pinned already
+    if (row?.pinned_id !== message || row?.pin_note) await savePanel(io.env, gid, { pinned_id: message, pin_tried_id: message, pin_note: null });
+    return { ok: true, already: true };
+  }
+  if (!force && row?.pin_tried_id === message) { // tried for this message before (or unpinned by hand since): left alone
+    if (row?.pinned_id === message) await savePanel(io.env, gid, { pinned_id: null });
+    return { ok: false, note: row?.pin_note || null, skipped: true };
+  }
+  let r;
+  if (perms != null && !has(perms, 'PIN_MESSAGES') && !has(perms, 'MANAGE_MESSAGES')) r = { ok: false, note: `PatchPing needs **Pin Messages** (or **Manage Messages**) in <#${channel}> to pin it`, skipped: true };
+  else {
+    const x = await io.dc('PUT', `/channels/${channel}/messages/pins/${message}`, undefined, { reason: 'PatchPing game picker: pinned so members find it' });
+    r = x.ok ? { ok: true } : { ok: false, note: pinNoteOf(x, channel) };
+  }
+  await savePanel(io.env, gid, { pinned_id: r.ok ? message : null, pin_tried_id: message, pin_note: r.ok ? null : r.note });
+  return r;
+}
+
 // ---- post the picker, or update it where it is. Idempotent: a second run edits the same message.
 // opts: { channel (default: where it is, else the update channel; none at all = one is made), perms (the bot's, for
-// plain "missing X" answers), roles (true: make the missing game roles and the All role first) }
-export async function postPanel(io, gid, { channel = null, perms = null, roles = true } = {}) {
+// plain "missing X" answers), roles (true: make the missing game roles and the All role first), pin (true: an admin
+// asked, so a pin that failed before is tried again) }
+export async function postPanel(io, gid, { channel = null, perms = null, roles = true, pin = false } = {}) {
   const { env, dc } = io;
   let cfg = await panelConfig(env, gid);
   const out = { ok: true, made: null, madeChannel: null, warn: permNames(missingOf(perms, PICKER_WANTS)) };
@@ -663,11 +736,11 @@ export async function postPanel(io, gid, { channel = null, perms = null, roles =
     cfg = await panelConfig(env, gid);
   }
   if (!cfg.games.length) return { ok: false, error: cfg.noRole.length ? 'the games on it have no role yet' : 'no game is on for this server yet (turn some on with /updates games, or on the website)' };
-  const body = { embeds: [panelEmbed(cfg)], allowed_mentions: { parse: [] } };
-  let message = null;
+  const body = panelBody(cfg);
+  let message = null, live;
   if (cfg.message && cfg.channel === target) {
     const r = await dc('PATCH', `/channels/${target}/messages/${cfg.message}`, body);
-    if (r.ok) message = cfg.message;
+    if (r.ok) { message = cfg.message; live = typeof r.data?.pinned === 'boolean' ? r.data.pinned : undefined; }
     else if (r.status !== 404) return refused(r, 'SEND_MESSAGES');
   }
   if (!message) {
@@ -678,9 +751,19 @@ export async function postPanel(io, gid, { channel = null, perms = null, roles =
   }
   await savePanel(env, gid, { channel_id: target, message_id: message });
   out.channel = target; out.message = message;
+  out.pin = await pinPanel(io, gid, target, message, { perms, force: pin || !!out.created, live });
   out.sync = await syncSomewhere(io, gid);
   out.cfg = await panelConfig(env, gid);
   return out;
+}
+// "Move the picker to its own channel at the top" (/updates panel create:True, the dashboard): the channel is made
+// (or the one made before is kept), then the picker moves there (or is posted there) and is pinned
+// → postPanel's answer + picker: makePickerChannel's | { ok: false, ... }
+export async function pickerChannelFlow(io, gid, { perms = null } = {}) {
+  const mc = await makePickerChannel(io, gid, { perms });
+  if (!mc.ok) return mc;
+  const r = await postPanel(io, gid, { channel: mc.channel, perms, pin: true });
+  return { ...r, picker: mc };
 }
 // after a change (settings, a game's role, games switched on or off): a posted picker is updated in place.
 // roles: true also makes the roles of games newly on it (only when a picker is already posted).

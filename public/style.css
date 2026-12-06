@@ -336,6 +336,8 @@ dialog.sheet[open] { animation: sheet-in .18s ease-out; }
 .rx-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .rx { display: inline-flex; align-items: center; gap: 5px; background: #2b2d31; border: 1px solid #3f4147; border-radius: 8px; padding: 1px 7px; font-size: .85rem; color: #dbdee1; }
 .rx i { font-style: normal; font-size: .72rem; color: #b5bac1; }
+.pv-btn-row { margin-top: 8px; }
+.pv-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 14px; border-radius: 4px; background: #5865f2; color: #ffffff; font-size: .84rem; font-weight: 600; }
 .pick-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 8px; }
 .pick-row { display: grid; grid-template-columns: 52px 36px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); min-width: 0; }
 .pick-row.off { opacity: .62; }

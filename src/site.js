@@ -8,10 +8,12 @@ export const PERMS = {
   MANAGE_CHANNELS: 16n, ADD_REACTIONS: 64n, VIEW_CHANNEL: 1024n, SEND_MESSAGES: 2048n, MANAGE_MESSAGES: 8192n, EMBED_LINKS: 16384n,
   READ_MESSAGE_HISTORY: 65536n, MENTION_EVERYONE: 131072n, MANAGE_ROLES: 268435456n, MANAGE_GUILD: 32n, ADMINISTRATOR: 8n,
   CREATE_PUBLIC_THREADS: 1n << 35n, CREATE_PRIVATE_THREADS: 1n << 36n, SEND_MESSAGES_IN_THREADS: 1n << 38n,
+  PIN_MESSAGES: 1n << 51n, // pinning the game picker (Discord split it from Manage Messages in 2025)
 };
 export const PERM_NAMES = {
   MANAGE_CHANNELS: 'Manage Channels', ADD_REACTIONS: 'Add Reactions', VIEW_CHANNEL: 'View Channels', SEND_MESSAGES: 'Send Messages',
   MANAGE_MESSAGES: 'Manage Messages', EMBED_LINKS: 'Embed Links', READ_MESSAGE_HISTORY: 'Read Message History', MANAGE_ROLES: 'Manage Roles',
+  PIN_MESSAGES: 'Pin Messages',
 };
 export const INVITE_PERMS = 268528720, INVITE_PERMS_PINGS = 268659792;
 export const inviteUrl = (appId, pings = false) => `https://discord.com/oauth2/authorize?client_id=${appId}&scope=bot+applications.commands&permissions=${pings ? INVITE_PERMS_PINGS : INVITE_PERMS}&integration_type=0`;

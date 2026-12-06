@@ -160,6 +160,10 @@ export function titleOf(src, info) {
   return `${src.name} ${info.version || ''}`.trim();
 }
 
+// 06/12: update posts in a server that has a game picker tell newcomers about /games, at the end of the footer
+export const PICK_HINT = 'Pick your games: /games';
+export const withPickHint = (e) => ({ ...e, footer: { ...(e.footer || {}), text: clip(e.footer?.text ? `${e.footer.text} · ${PICK_HINT}` : PICK_HINT, 2048) } });
+
 // /updates test and the website's Test button: the game's last known update (or a made-up one), marked as a test
 const SAMPLES = {
   fortnite: { version: '43.10', release: '43.10', cl: '60000000', kind: 'update' },

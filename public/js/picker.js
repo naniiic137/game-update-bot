@@ -34,10 +34,13 @@ export function pickerSection(ctx) {
       h('div.msg', {}, h('div.ava', {}, h('span', { 'aria-hidden': 'true' }, 'P')),
         h('div', { style: 'min-width:0;flex:1' }, h('div.who', {}, 'PatchPing', h('span', {}, 'BOT')),
           h('div.embed', { style: '--c:#5865f2' }, h('div', { style: 'min-width:0' }, h('b', {}, '🎮 Pick your games'),
-            h('div.pv-sub', {}, 'React to get pinged when a game you play gets an update.'), ...lines,
+            h('div.pv-sub', {}, 'React to get pinged when a game you play gets an update, or press Pick my games below.'), ...lines,
             h('div.pv-sub', {}, p.lock ? `🔒 You pick once (${p.lockMinutes} minutes), then ask the staff.` : 'Remove a reaction to stop that game.'))),
-          h('div.rx-row', {}, ...rx.map((e) => h('span.rx', {}, emojiText(e), h('i', {}, '1')))))));
+          h('div.rx-row', {}, ...rx.map((e) => h('span.rx', {}, emojiText(e), h('i', {}, '1')))),
+          h('div.pv-btn-row', {}, h('span.pv-btn', {}, '🎮 Pick my games')))));
   }
+  // a note from PatchPing (Discord markdown) as plain text: **bold** dropped, <#id> = the channel's name
+  const plain = (s) => String(s || '').replace(/\*\*/g, '').replace(/<#(\d+)>/g, (_, id) => ctx.chName(id) || 'the channel');
   const emojiText = (s) => { const m = /^(?:a:)?(\w+):(\d+)$/.exec(s || ''); return m ? `:${m[1]}:` : s || '?'; };
 
   function optRow(label, hint, on, key) {
@@ -123,7 +126,7 @@ export function pickerSection(ctx) {
     const live = p.listener === null ? null : p.listener ? h('span.tag.ok', { title: 'The gateway listener is connected: reactions work' }, 'Listening') : h('span.tag.warn', { title: 'The gateway listener is not connected right now: reactions wait until it is back (within 5 minutes)' }, 'Listener offline');
     const post = h('button.btn.btn-primary', { type: 'button' }, p.posted ? 'Update the picker' : 'Post the picker');
     post.addEventListener('click', () => busy(post, () => save('/panel/post', {}, (r) => (r.created ? 'Picker posted' : 'Picker updated') + (r.made?.length ? ` · made ${r.made.length} role${r.made.length === 1 ? '' : 's'}` : '') + (r.left?.length ? ` · ${r.left.length} didn't fit` : ''))));
-    const mkCh = h('button.btn.btn-ghost', { type: 'button' }, 'Make channel');
+    const mkCh = h('button.btn.btn-ghost', { type: 'button', title: 'A #game-updates channel for the update posts (members read and react, never type)' }, 'Make update channel');
     mkCh.addEventListener('click', () => busy(mkCh, () => save('/panel/make-channel', {}, (r) => (r.existed ? 'Already made: ' : 'Made ') + (ctx.chName(r.channel) || 'the channel') + ' (members read and react, never type)')));
     const mkRoles = h('button.btn.btn-ghost', { type: 'button' }, 'Make roles');
     mkRoles.addEventListener('click', () => busy(mkRoles, () => save('/panel/make-roles', {}, (r) => (r.made.length ? `Made ${r.made.length} role${r.made.length === 1 ? '' : 's'}` : 'Every game already has a role') + (r.mentionable && r.made.length ? ' (mentionable, so the bot can ping them)' : ''))));
@@ -145,10 +148,28 @@ export function pickerSection(ctx) {
       h('div.grid2', {},
         h('div.field', {}, h('span.lbl', {}, 'All games reaction'), emojiInput(p.allEmoji, 'All games reaction', (v) => save('/panel/settings', { allEmoji: v }, 'Reaction saved'))),
         h('div.field', {}, h('span.lbl', {}, '"DM me" reaction'), emojiInput(p.dmEmoji, '"DM me" reaction', (v) => save('/panel/settings', { dmEmoji: v }, 'Reaction saved')))));
+    // 06/12: the picker's own channel at the top, pinned, so new members find it without scrolling past update posts
+    const own = !!p.pickerChannel && p.posted && p.channel === p.pickerChannel;
+    const toOwn = (label, cls) => {
+      const b = h(cls, { type: 'button', title: 'Makes a read-only "🎮・pick-your-games" channel at the top (members read, react and press Pick my games), moves the picker there and pins it' }, label);
+      b.addEventListener('click', () => busy(b, () => save('/panel/picker-channel', {}, (r) => `${r.existed ? 'Picker is in' : 'Made'} ${ctx.chName(r.channel) || 'its channel'}`
+        + (r.pin?.ok ? ' · pinned' : r.pin?.note ? ' · not pinned' : '') + (r.topError ? " · couldn't move it to the top: drag it there" : ''))));
+      return b;
+    };
+    const pinTag = !p.posted ? null : p.pinned ? h('span.tag.ok', { title: 'Members find it under Pins in its channel' }, '📌 Pinned')
+      : h('span.tag.warn', { title: plain(p.pinNote) || 'Not pinned yet: update the picker to pin it' }, 'Not pinned');
+    const ownHint = own ? `${ctx.chName(p.channel)}: update posts never push it up.` : p.shared ? `It shares ${ctx.chName(p.channel)} with update posts now.`
+      : "A read-only channel at the top of the update channel's category; the picker moves there and is pinned.";
+    const ownRow = h('div.opt-row', {}, h('div', { style: 'min-width:0' }, h('div.opt-name', {}, 'Own channel at the top'), h('p.hint', {}, ownHint),
+      !p.pinned && p.pinNote ? h('p.hint.warn-text', {}, 'Not pinned: ' + plain(p.pinNote) + '.') : null),
+      own ? h('span.tag.ok', {}, 'On') : p.shared ? null : toOwn('Make a picker channel', 'button.btn.btn-ghost.btn-small'));
+    const shared = p.shared ? h('div.notice.warn', {}, h('span', { style: 'flex:1 1 260px;min-width:0' }, `The picker shares ${ctx.chName(p.channel) || 'its channel'} with update posts, so every new post pushes it up and new members have to scroll for it.`),
+      toOwn('Move the picker to its own channel at the top', 'button.btn.btn-primary.btn-small')) : null;
+    settings.prepend(ownRow);
     const counts = h('div.stats', {}, h('span.stat', {}, `${p.members} member${p.members === 1 ? '' : 's'} picked`), h('span.stat', {}, `${p.onAll} on All games`), h('span.stat', {}, `${p.dms} with DMs`));
     root.replaceChildren(
-      h('div.panel-head', {}, h('h2', { id: 'picker-h' }, 'Game picker'), status, live, h('span.muted', { style: 'flex-basis:100%' }, 'A message where members react to get a game\'s role. Members can also use /games. Picking every game = All games.')),
-      h('div.panel-body', {}, missing || '',
+      h('div.panel-head', {}, h('h2', { id: 'picker-h' }, 'Game picker'), status, pinTag, live, h('span.muted', { style: 'flex-basis:100%' }, 'A message where members react (or press Pick my games) to get a game\'s role. Members can also use /games. Picking every game = All games.')),
+      h('div.panel-body', {}, missing || '', shared || '',
         h('div.picker-grid', {}, h('div', { style: 'min-width:0' }, preview(p), counts), settings),
         h('div.btn-row', { style: 'margin-top:14px' }, post, mkCh, mkRoles, repair),
         h('div.group-title', { style: 'margin-top:18px' }, `Games on the picker (at most ${p.cap})`), gameRows(p),

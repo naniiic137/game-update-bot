@@ -7,7 +7,7 @@ import { serverGames } from './store.js';
 import { gatewayStatus } from './gateway.js';
 import {
   ALL, LOCK_GRACE, makeIo, panelConfig, savePanel, postPanel, refreshPanel, makeChannel, makeRoles, getPicks,
-  setPicksSomewhere, repairSomewhere, repairText, missingOf, permNames, PICKER_NEEDS, PICKER_WANTS,
+  setPicksSomewhere, repairSomewhere, repairText, missingOf, permNames, PICKER_NEEDS, PICKER_WANTS, pickerChannelFlow,
 } from './panel.js';
 import { json, ID, parse, MINUTE } from './util.js';
 
@@ -27,6 +27,8 @@ async function view(env, gid, m, games = null) {
     posted: !!cfg.message, channel: cfg.channel, message: cfg.message, updateChannel: cfg.updateChannel,
     lock: cfg.lock, dm: cfg.dm, pingAll: cfg.pingAll, allRole: cfg.allRole, staffRole: cfg.staffRole, allEmoji: cfg.allEmoji, dmEmoji: cfg.dmEmoji,
     cap: cfg.cap, lockMinutes: LOCK_GRACE / MINUTE, madeChannel: cfg.madeChannel,
+    // 06/12: its own channel (made by PatchPing), pinned or why not, and whether update posts share its channel
+    pickerChannel: cfg.pickerChannel, pinned: cfg.pinned, pinNote: cfg.pinNote, shared: cfg.shared,
     games: list.filter((g) => g.enabled).map((g) => {
       const a = cfg.all.find((x) => x.id === g.id);
       return { id: g.id, name: g.name, short: g.short || null, icon: g.icon || null, art: g.art || null, color: g.color ?? null, role: g.role || null, onPanel: g.onPanel, own: !!g.emoji, emoji: a?.emoji || g.emoji || DEFAULT_EMOJI[g.id] || null, fits: !!a?.fits };
@@ -121,7 +123,7 @@ async function route(env, a, p, method, body, url, getMeta) {
     const m = await getMeta(false);
     if (m.error) return bad("Discord couldn't be reached. Try again.", 502);
     if (body.channel && !m.channels.some((c) => c.id === body.channel)) return bad('Pick a text channel of this server.');
-    const r = await postPanel(io, gid, { channel: body.channel || null, perms: m.perms ?? null });
+    const r = await postPanel(io, gid, { channel: body.channel || null, perms: m.perms ?? null, pin: true });
     if (!r.ok) return failed(r, 'post the picker');
     const fresh = await getMeta(true);
     return json({ ok: true, created: !!r.created, channel: r.channel, made: r.made ? r.made.made : [], left: r.cfg.left.map((x) => x.name), roles: fresh.roles, channels: fresh.channels, games: await serverGames(env, gid), picker: await view(env, gid, fresh) });
@@ -133,6 +135,14 @@ async function route(env, a, p, method, body, url, getMeta) {
     if (!r.existed) await io.dc('POST', `/channels/${r.channel}/messages`, { embeds: [{ title: '✅ Game updates will be posted here', description: 'Members can read and react here, not type.', color: 0x5865f2 }], allowed_mentions: { parse: [] } });
     const fresh = await getMeta(true);
     return json({ ok: true, channel: r.channel, existed: !!r.existed, channels: fresh.channels, picker: await view(env, gid, fresh) });
+  }
+  if (p === '/panel/picker-channel') { // "Make a picker channel" / "Move the picker to its own channel at the top"
+    const m = await getMeta(false);
+    if (m.error) return bad("Discord couldn't be reached. Try again.", 502);
+    const r = await pickerChannelFlow(io, gid, { perms: m.perms ?? null });
+    if (!r.ok) return failed(r, r.picker ? 'post the picker' : 'make the picker channel');
+    const fresh = await getMeta(true);
+    return json({ ok: true, channel: r.picker.channel, existed: !!r.picker.existed, top: !!r.picker.top, topError: r.picker.topError || null, created: !!r.created, made: r.made ? r.made.made : [], pin: r.pin || null, roles: fresh.roles, channels: fresh.channels, games: await serverGames(env, gid), picker: await view(env, gid, fresh) });
   }
   if (p === '/panel/make-roles' || p === '/role/make') { // all missing ones, or { id } one game ("+ New role"), or { id: "*all" }
     const m = await getMeta(false);

@@ -19,7 +19,7 @@ describe('the command definition', () => {
     assert.equal(games.default_member_permissions, undefined, '/games: every member sees it');
     assert.deepEqual(games.contexts, [0, 1, 2]);
     assert.ok(games.description.length <= 100);
-    assert.deepEqual(COMMAND.options.find((s) => s.name === 'panel').options.map((o) => o.name), ['channel', 'lock', 'dm', 'ping_all', 'staff', 'repair']);
+    assert.deepEqual(COMMAND.options.find((s) => s.name === 'panel').options.map((o) => o.name), ['channel', 'lock', 'dm', 'ping_all', 'staff', 'repair', 'create']);
     assert.deepEqual(COMMAND.options.find((s) => s.name === 'setup').options.map((o) => o.name), ['channel', 'create', 'category']);
     assert.deepEqual(COMMAND.options.find((s) => s.name === 'ping').options.map((o) => o.name), ['game', 'role', 'make']);
     assert.deepEqual(COMMAND.contexts, [0, 1, 2]);

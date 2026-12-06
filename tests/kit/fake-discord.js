@@ -36,9 +36,10 @@ export function fakeDiscord() {
     reactions: new Map(), // message → [{ key, emoji, users: Set }] in the order they were first added
     reactionLog: [], // every reaction call: { method, channel, message, key, user, at }
     emojis: {}, // server → its own emojis
-    noPerms: new Set(), // 'roles' | 'channels' | 'reactions' | 'giveRoles': refused with 50013
+    noPerms: new Set(), // 'roles' | 'channels' | 'reactions' | 'giveRoles' | 'pins' | 'positions': refused with 50013
     above: new Set(), // roles above PatchPing's own: giving or taking one is refused (50013), keeping it is fine
     roleWrites: [], // every call that changes a member's roles: { method, guild, user, role?, roles?, reason, ok }
+    positionCalls: [], pinCalls: [], // 06/12: the channels' order, pins
     clock: () => Date.now(),
     gone: new Set(), refuse: new Map(), kicked: new Set(), closedDms: new Set(), limits: [], down: false,
   };
@@ -119,9 +120,30 @@ export function fakeDiscord() {
     }
     if ((m = path.match(/^\/guilds\/(\d+)\/channels$/)) && method === 'POST') {
       if (s.noPerms.has('channels')) return refused();
-      const c = { id: String(++n), name: body.name, type: body.type, topic: body.topic || null, parent_id: body.parent_id || null, permission_overwrites: body.permission_overwrites || [], position: 9 };
+      const c = { id: String(++n), name: body.name, type: body.type, topic: body.topic || null, parent_id: body.parent_id || null, permission_overwrites: body.permission_overwrites || [], position: body.position ?? 9 };
       s.guilds[m[1]].channels.push(c);
       return res(200, c);
+    }
+    // the channels' order (06/12: the picker's own channel at the top): [{ id, position, parent_id? }]
+    if ((m = path.match(/^\/guilds\/(\d+)\/channels$/)) && method === 'PATCH') {
+      s.positionCalls.push(body);
+      if (s.noPerms.has('channels') || s.noPerms.has('positions')) return refused();
+      for (const x of Array.isArray(body) ? body : []) {
+        const c = s.guilds[m[1]].channels.find((y) => y.id === x.id);
+        if (!c) return res(400, { message: 'Invalid Form Body', code: 50035 });
+        if (x.position != null) c.position = x.position;
+        if ('parent_id' in x) c.parent_id = x.parent_id;
+      }
+      return new Response(null, { status: 204 });
+    }
+    // pinning a message (the new pins route, 2025)
+    if ((m = path.match(/^\/channels\/(\d+)\/messages\/pins\/(\d+)$/)) && (method === 'PUT' || method === 'DELETE')) {
+      s.pinCalls.push({ method, channel: m[1], message: m[2] });
+      if (s.noPerms.has('pins')) return refused();
+      const msg = msgOf(m[1], m[2]);
+      if (!msg) return res(404, { message: 'Unknown Message', code: 10008 });
+      msg.pinned = method === 'PUT';
+      return new Response(null, { status: 204 });
     }
     if ((m = path.match(/^\/guilds\/(\d+)\/emojis$/)) && method === 'GET') return res(200, s.emojis[m[1]] || []);
     if ((m = path.match(/^\/channels\/(\d+)$/)) && method === 'GET') {

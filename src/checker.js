@@ -13,7 +13,7 @@
 //   in a row → the bot asks Discord whether it is still in the server; if not, the server is marked removed (nothing
 //   is sent there) and its rows go after 30 days. A person whose DMs are closed is paused until they use /updates dm.
 import { KINDS, makeNet } from './sources.js';
-import { buildEmbed, titleOf } from './embeds.js';
+import { buildEmbed, titleOf, withPickHint } from './embeds.js';
 import { makeDiscord, explain, GONE_CHANNEL, MISSING_ACCESS, MISSING_PERMS, CANNOT_DM, UNKNOWN_GUILD, UNKNOWN_USER } from './discord.js';
 import { failureStmt, LIMITS } from './store.js';
 import { BY_ID } from './catalog.js';
@@ -97,7 +97,7 @@ export async function checkSources(env, now, net, sum) {
 // ---- 3: send what is queued, within the budget and the per-server limits
 export async function deliver(env, now, dc, budget, sum) {
   if (budget <= 0) return;
-  const due = (await env.DB.prepare(`SELECT d.*, u.embed, u.source_id, m.dm_channel_id, g.fail_streak, g.removed_at, CASE WHEN p.ping_all = 1 THEN p.all_role_id END AS all_role FROM deliveries d JOIN updates u ON u.id = d.update_id
+  const due = (await env.DB.prepare(`SELECT d.*, u.embed, u.source_id, m.dm_channel_id, g.fail_streak, g.removed_at, CASE WHEN p.ping_all = 1 THEN p.all_role_id END AS all_role, p.message_id AS picker FROM deliveries d JOIN updates u ON u.id = d.update_id
     LEFT JOIN dm_users m ON d.kind = 'dm' AND m.user_id = d.target LEFT JOIN guilds g ON g.id = d.guild_id LEFT JOIN panels p ON d.kind = 'channel' AND p.guild_id = d.guild_id
     WHERE d.status = 'queued' AND d.next_at <= ?1 ORDER BY d.id LIMIT ?2`).bind(now, RUN.deliveriesMax).all()).results || [];
   if (!due.length) return;
@@ -127,7 +127,8 @@ export async function deliver(env, now, dc, budget, sum) {
       channel = r.data.id; dmChannel.set(d.target, channel);
       st.push(env.DB.prepare('INSERT INTO dm_users (user_id, dm_channel_id, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (user_id) DO UPDATE SET dm_channel_id = ?2').bind(d.target, channel, now));
     }
-    const embed = parse(d.embed, {});
+    // 06/12: a server with a game picker: the footer also says "Pick your games: /games" (newcomers learn it)
+    const embed = d.kind === 'channel' && d.picker ? withPickHint(parse(d.embed, {})) : parse(d.embed, {});
     // the game's role, and the game picker's All role (05/12: when 'ping All' is on for the server)
     const roles = [...new Set([d.role_id, d.kind === 'channel' ? d.all_role : null].filter(Boolean))];
     const body = roles.length ? { content: roles.map((r) => `<@&${r}>`).join(' '), embeds: [embed], allowed_mentions: { roles } } : { embeds: [embed], allowed_mentions: { parse: [] } };
