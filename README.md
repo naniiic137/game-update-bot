@@ -8,7 +8,7 @@ It runs on Cloudflare Workers + D1 + one Durable Object (the gateway listener, f
 
 ## Add it to your server
 
-1. Open the bot's website and press **Add to Discord**. It asks for View Channels, Send Messages, Embed Links, and for the game picker Add Reactions, Read Message History, Manage Messages (tidying members' reactions), Manage Channels (making the update channel) and Manage Roles (making and giving the game roles): permissions integer `268528720`. A second invite adds "Mention All Roles" (`268659792`) for pinging roles that aren't mentionable.
+1. Open the bot's website and press **Add to Discord**. It asks for View Channels, Send Messages, Embed Links, and for the game picker Add Reactions, Read Message History, Manage Messages (tidying members' reactions), Manage Channels (making the update channel) and Manage Roles (making and giving the game roles), Pin Messages (pinning the picker): permissions integer `2251800082213968`. A second invite adds "Mention All Roles" (`2251800082345040`) for pinging roles that aren't mentionable.
 2. In the channel where updates should go: `/updates setup`. Or let PatchPing make one: `/updates setup create:True` (a #game-updates channel where members read and react but never type).
 3. Pick games: `/updates games` (a menu), or the dashboard: **Sign in with Discord** on the website → Your servers (when sign-in is turned on), or `/updates web` in your server → **Open the dashboard**.
 4. Optional, the game picker: `/updates panel` (it makes a role per game and an All role, then posts the picker). For new members, give it its own channel at the top: `/updates panel create:True` (or **Make a picker channel** on the dashboard).

@@ -14,8 +14,8 @@ describe('/api/public', () => {
     const w = await world();
     const r = await w.api('/api/public');
     assert.equal(r.status, 200);
-    assert.equal(r.json.invite, `https://discord.com/oauth2/authorize?client_id=${APP}&scope=bot+applications.commands&permissions=268528720&integration_type=0`);
-    assert.match(r.json.invitePings, /permissions=268659792/);
+    assert.equal(r.json.invite, `https://discord.com/oauth2/authorize?client_id=${APP}&scope=bot+applications.commands&permissions=2251800082213968&integration_type=0`);
+    assert.match(r.json.invitePings, /permissions=2251800082345040/);
     assert.match(r.json.userInstall, /integration_type=1&scope=applications\.commands$/);
     assert.equal(r.json.catalog.length, 25);
     assert.deepEqual(r.json.catalog.filter((g) => g.builtin).map((g) => g.id), ['fortnite', 'valorant', 'cs2', 'deadlock']);

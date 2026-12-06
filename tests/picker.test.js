@@ -388,7 +388,7 @@ describe('missing permissions are said plainly, with a re-invite button', () => 
       assert.match(data.content, /Server Settings → Roles → PatchPing/);
       const btn = data.components[0].components[0];
       assert.equal(btn.label, 'Re-invite PatchPing');
-      assert.match(btn.url, new RegExp(`permissions=268528720&integration_type=0&guild_id=${G}&disable_guild_select=true`));
+      assert.match(btn.url, new RegExp(`permissions=2251800082213968&integration_type=0&guild_id=${G}&disable_guild_select=true`));
     }
     assert.equal(panel(w)?.message_id ?? null, null, 'nothing posted');
   });

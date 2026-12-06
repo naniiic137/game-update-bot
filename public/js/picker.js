@@ -126,7 +126,7 @@ export function pickerSection(ctx) {
     const live = p.listener === null ? null : p.listener ? h('span.tag.ok', { title: 'The gateway listener is connected: reactions work' }, 'Listening') : h('span.tag.warn', { title: 'The gateway listener is not connected right now: reactions wait until it is back (within 5 minutes)' }, 'Listener offline');
     const post = h('button.btn.btn-primary', { type: 'button' }, p.posted ? 'Update the picker' : 'Post the picker');
     post.addEventListener('click', () => busy(post, () => save('/panel/post', {}, (r) => (r.created ? 'Picker posted' : 'Picker updated') + (r.made?.length ? ` · made ${r.made.length} role${r.made.length === 1 ? '' : 's'}` : '') + (r.left?.length ? ` · ${r.left.length} didn't fit` : ''))));
-    const mkCh = h('button.btn.btn-ghost', { type: 'button', title: 'A #game-updates channel for the update posts (members read and react, never type)' }, 'Make update channel');
+    const mkCh = h('button.btn.btn-ghost', { type: 'button', title: 'A #game-updates channel for the update posts (members read and react, never type)' }, 'Make channel');
     mkCh.addEventListener('click', () => busy(mkCh, () => save('/panel/make-channel', {}, (r) => (r.existed ? 'Already made: ' : 'Made ') + (ctx.chName(r.channel) || 'the channel') + ' (members read and react, never type)')));
     const mkRoles = h('button.btn.btn-ghost', { type: 'button' }, 'Make roles');
     mkRoles.addEventListener('click', () => busy(mkRoles, () => save('/panel/make-roles', {}, (r) => (r.made.length ? `Made ${r.made.length} role${r.made.length === 1 ? '' : 's'}` : 'Every game already has a role') + (r.mentionable && r.made.length ? ' (mentionable, so the bot can ping them)' : ''))));

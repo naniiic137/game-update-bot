@@ -15,7 +15,7 @@ export const PERM_NAMES = {
   MANAGE_MESSAGES: 'Manage Messages', EMBED_LINKS: 'Embed Links', READ_MESSAGE_HISTORY: 'Read Message History', MANAGE_ROLES: 'Manage Roles',
   PIN_MESSAGES: 'Pin Messages',
 };
-export const INVITE_PERMS = 268528720, INVITE_PERMS_PINGS = 268659792;
+export const INVITE_PERMS = 2251800082213968, INVITE_PERMS_PINGS = 2251800082345040; // 06/12: + Pin Messages (1 << 51, needed to pin since Feb 2026)
 export const inviteUrl = (appId, pings = false) => `https://discord.com/oauth2/authorize?client_id=${appId}&scope=bot+applications.commands&permissions=${pings ? INVITE_PERMS_PINGS : INVITE_PERMS}&integration_type=0`;
 // the same invite for one server (it asks again for the permissions above; the bot keeps its settings)
 export const reinviteUrl = (appId, gid) => `${inviteUrl(appId)}&guild_id=${gid}&disable_guild_select=true`;
