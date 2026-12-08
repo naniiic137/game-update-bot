@@ -25,7 +25,7 @@ describe('the command definition', () => {
     const dms = COMMANDS[2].options; // /mysettings dms:on|off (optional)
     assert.deepEqual(dms.map((o) => [o.name, o.type, !!o.required, o.choices.map((c) => c.value)]), [['dms', 3, false, ['on', 'off']], ['pings', 3, false, ['on', 'off']]]);
     assert.ok(dms[0].description.length <= 100);
-    assert.deepEqual(COMMAND.options.find((s) => s.name === 'panel').options.map((o) => o.name), ['channel', 'lock', 'dm', 'ping_all', 'staff', 'repair', 'create']);
+    assert.deepEqual(COMMAND.options.find((s) => s.name === 'panel').options.map((o) => o.name), ['channel', 'lock', 'dm', 'ping_all', 'button', 'staff', 'repair', 'create']);
     assert.deepEqual(COMMAND.options.find((s) => s.name === 'setup').options.map((o) => o.name), ['channel', 'create', 'category']);
     assert.deepEqual(COMMAND.options.find((s) => s.name === 'ping').options.map((o) => o.name), ['game', 'role', 'make']);
     assert.deepEqual(COMMAND.contexts, [0, 1, 2]);

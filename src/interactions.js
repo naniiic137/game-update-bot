@@ -295,6 +295,7 @@ async function panelCommand(env, i, ctx, o, gid) {
   if (o.lock) patch.lock = o.lock.value === 'on';
   if (o.dm) patch.dm = o.dm.value === 'on';
   if (o.ping_all) patch.ping_all = o.ping_all.value === 'on';
+  if (o.button) patch.button = o.button.value === 'on';
   if (o.staff) {
     const role = i.data.resolved?.roles?.[o.staff.value];
     if (!role || role.id === gid || role.managed) return reply("Pick a normal role for the staff (not @everyone, not a bot's role).");
@@ -308,7 +309,7 @@ async function panelCommand(env, i, ctx, o, gid) {
   if (create) { const miss = missingOf(perms, ['MANAGE_CHANNELS']); if (miss.length) { const h = permsHelp(env, gid, miss, 'make the picker channel'); return reply(h.content, { components: h.components }); } }
   await ensureGuild(env, gid, null);
   const saved = await savePanel(env, gid, patch);
-  const summary = `**Lock:** ${onOff(saved.lock)} · **DM me:** ${onOff(saved.dm)} · **Ping All:** ${onOff(saved.ping_all)}${saved.staff_role_id ? ` · **Staff:** <@&${saved.staff_role_id}>` : ''}`;
+  const summary = `**Lock:** ${onOff(saved.lock)} · **DM me:** ${onOff(saved.dm)} · **Ping All:** ${onOff(saved.ping_all)} · **Pick my games button:** ${onOff(saved.button)}${saved.staff_role_id ? ` · **Staff:** <@&${saved.staff_role_id}>` : ''}`;
   defer(ctx, env, i, async (dc) => {
     await forgetSomewhere(env, gid);
     const io = makeIo(env, dc);
@@ -321,8 +322,8 @@ async function panelCommand(env, i, ctx, o, gid) {
     const lines = [`✅ Game picker ${r.created ? 'posted in' : 'updated in'} <#${r.channel}>: ${r.cfg.games.length} game${r.cfg.games.length === 1 ? '' : 's'}${r.cfg.allRole ? ' + All games' : ''}${r.cfg.dm ? ' + DM me' : ''}.`, summary];
     if (r.picker) {
       const where = r.picker.category ? 'its category' : "the server's channel list";
-      lines.push(r.picker.existed ? `🎮 Its own channel is still <#${r.picker.channel}> (members read, react and press **Pick my games**, never type).`
-        : `🎮 Made <#${r.picker.channel}>${r.picker.top ? ` at the top of ${where}` : ''}: members read, react and press **Pick my games**, never type.${r.picker.top ? '' : ` ⚠️ It couldn't be moved to the top (${r.picker.topError}): drag it there.`}`);
+      lines.push(r.picker.existed ? `🎮 Its own channel is still <#${r.picker.channel}> (members read and react, never type).`
+        : `🎮 Made <#${r.picker.channel}>${r.picker.top ? ` at the top of ${where}` : ''}: members read and react, never type.${r.picker.top ? '' : ` ⚠️ It couldn't be moved to the top (${r.picker.topError}): drag it there.`}`);
     }
     if (saved.dm && r.cfg.serverDmsOff) lines.push('ℹ️ **DM me** is on, but **DMs from this server are off**, so the picker hides it. `/updates server dms:on` shows it again.');
     if (r.pin?.ok) lines.push(`📌 Pinned in <#${r.channel}>: members find it under **Pins**.`);

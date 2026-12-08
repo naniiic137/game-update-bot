@@ -55,7 +55,7 @@ export const permsHelp = (env, gid, missing, what = 'do that') => ({
 
 // ---- the picker's settings (one row per server)
 export const getPanel = (env, gid) => env.DB.prepare('SELECT * FROM panels WHERE guild_id = ?1').bind(gid).first();
-const COLS = ['channel_id', 'message_id', 'lock', 'dm', 'ping_all', 'all_role_id', 'all_emoji', 'dm_emoji', 'staff_role_id', 'made_channel_id', 'picker_channel_id', 'pinned_id', 'pin_tried_id', 'pin_note'];
+const COLS = ['channel_id', 'message_id', 'lock', 'dm', 'ping_all', 'all_role_id', 'all_emoji', 'dm_emoji', 'staff_role_id', 'button', 'made_channel_id', 'picker_channel_id', 'pinned_id', 'pin_tried_id', 'pin_note'];
 export async function savePanel(env, gid, patch, now = Date.now()) {
   const keys = Object.keys(patch).filter((k) => COLS.includes(k));
   const val = (v) => (typeof v === 'boolean' ? (v ? 1 : 0) : v ?? null);
@@ -90,7 +90,7 @@ export async function panelConfig(env, gid, list = null) {
   const view = (x) => ({ id: x.id, name: x.name, short: x.short || null, role: x.role || null, emoji: x.pick, color: x.color ?? null });
   return {
     gid, exists: !!row, channel: p.channel_id || null, message: p.message_id || null, updateChannel: g?.channel_id || null,
-    lock: !!p.lock, dm, dmSetting: row ? !!row.dm : true, serverDmsOff: !!g?.dms_off, pingsOff: !!g?.pings_off, pingAll: row ? !!row.ping_all : true, allRole: p.all_role_id || null, staffRole: p.staff_role_id || null,
+    lock: !!p.lock, button: !!p.button, dm, dmSetting: row ? !!row.dm : true, serverDmsOff: !!g?.dms_off, pingsOff: !!g?.pings_off, pingAll: row ? !!row.ping_all : true, allRole: p.all_role_id || null, staffRole: p.staff_role_id || null,
     allEmoji, dmEmoji, madeChannel: p.made_channel_id || null, cap,
     pickerChannel: p.picker_channel_id || null, pinned: !!p.message_id && p.pinned_id === p.message_id, pinNote: p.pin_note || null,
     shared: !!(p.message_id && p.channel_id && posts.has(p.channel_id)),
@@ -118,10 +118,10 @@ export function panelEmbed(cfg) {
   if (cfg.dm) extra.push(`${emojiShow(cfg.dmEmoji)}  **DM me too**: also get the games you pick in your DMs (every DM has a **Stop these DMs** button). Reaction removed? Your DMs are off or closed: \`/mysettings\` turns them back on`);
   const how = cfg.lock ? `🔒 **You pick once.** Your picks are final ${LOCK_GRACE / MINUTE} minutes after your first reaction; to change them later, ask the staff.` : 'Remove a reaction to stop that game.';
   // 08/12: where a member changes their own things (games, DMs on or off)
-  const mine = `⚙️ **Your settings** (your games, DMs on or off): type \`/mysettings\` anywhere, or press **Pick my games**.${cfg.lock ? ' Turning DMs on or off always works, even when picks are locked.' : ''}`;
+  const mine = `⚙️ **Your settings** (your games, DMs on or off): type \`/mysettings\` anywhere${cfg.button ? ', or press **Pick my games**' : ''}.${cfg.lock ? ' Turning DMs on or off always works, even when picks are locked.' : ''}`;
   return {
     title: '🎮 Pick your games',
-    description: clip(['React to get pinged when a game you play gets an update, or press **Pick my games** below.', '', ...lines, ...(extra.length ? ['', ...extra] : []), '', how, mine].join('\n'), 4000),
+    description: clip([cfg.button ? 'React to get pinged when a game you play gets an update, or press **Pick my games** below.' : 'React to get pinged when a game you play gets an update.', '', ...lines, ...(extra.length ? ['', ...extra] : []), '', how, mine].join('\n'), 4000),
     color: COLOR,
     footer: { text: cfg.allRole && cfg.games.length >= 2 ? 'PatchPing · picking every game puts you on All games' : 'PatchPing' },
   };
@@ -132,7 +132,8 @@ export function panelEmbed(cfg) {
 export const OPEN_ID = 'm:open';
 export const panelBody = (cfg) => ({
   embeds: [panelEmbed(cfg)],
-  components: [{ type: 1, components: [{ type: 2, style: 1, custom_id: OPEN_ID, label: 'Pick my games', emoji: { name: '🎮' } }] }],
+  // 08/12: the button is a setting, hidden by default (an empty list also removes it from a picker already posted)
+  components: cfg.button ? [{ type: 1, components: [{ type: 2, style: 1, custom_id: OPEN_ID, label: 'Pick my games', emoji: { name: '🎮' } }] }] : [],
   allowed_mentions: { parse: [] },
 });
 
@@ -704,7 +705,7 @@ export async function makeRoles(io, gid, { games = [], all = false, perms = null
 // react and press the button; never type or make threads), at the TOP of the update channel's category (or of the
 // server's channel list when it has none), so a new member sees it first and update posts never push it up.
 export const PICKER_CHANNEL = '🎮・pick-your-games';
-export const PICKER_TOPIC = 'Pick the games you want updates for: react below, press Pick my games, or type /mysettings anywhere (your games, DMs on or off).';
+export const PICKER_TOPIC = 'Pick the games you want updates for: react below, or type /mysettings anywhere (your games, DMs on or off).';
 const TEXTISH = new Set([0, 5, 15, 16]); // Discord lists text, announcement, forum and media channels above voice ones
 const byPosition = (a, b) => ((a.position ?? 0) - (b.position ?? 0)) || (BigInt(a.id) < BigInt(b.id) ? -1 : 1);
 // → { ok, channel, existed?, category, top, topError? } | { ok: false, missing?, error }

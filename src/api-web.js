@@ -118,7 +118,7 @@ export async function manageExtra(env, a, p, method, body, url) {
     const st = [
       env.DB.prepare('UPDATE guilds SET dms_off = 0, pings_off = 0, updated_at = ?2 WHERE id = ?1').bind(gid, now),
       // switches: only the switches (server DMs and pings; the picker's lock, DM me, ping All, staff role)
-      env.DB.prepare('UPDATE panels SET lock = 0, dm = 1, ping_all = 1, staff_role_id = NULL, updated_at = ?2 WHERE guild_id = ?1').bind(gid, now),
+      env.DB.prepare('UPDATE panels SET lock = 0, button = 0, dm = 1, ping_all = 1, staff_role_id = NULL, updated_at = ?2 WHERE guild_id = ?1').bind(gid, now),
     ];
     if (scope === 'everything') { // + every game off, its own channel, ping role, picker reaction and "on the picker";
       // the update channel, the All games role and the picker's own reactions. Nothing is deleted in Discord.
