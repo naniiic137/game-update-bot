@@ -489,12 +489,13 @@ describe('migration 0008 is additive', () => {
   test('applied on top of 0001-0007 with data: existing rows unchanged, new columns default on; the picker\'s DM games learn their server', () => {
     const dir = new URL('../migrations/', import.meta.url);
     const files = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
-    assert.equal(files.at(-1), '0008_server_switches.sql');
+    const at = files.indexOf('0008_server_switches.sql');
+    assert.ok(at > 0, '0008 is there (later migrations may follow)');
     const sql = readFileSync(new URL('0008_server_switches.sql', dir), 'utf8').replace(/--.*$/gm, '');
     assert.doesNotMatch(sql, /\b(DROP|DELETE|RENAME)\b/i);
     assert.deepEqual([...sql.matchAll(/\bUPDATE\s+(\w+)\s+SET\s+(\w+)/gi)].map((m) => [m[1], m[2]]), [['dm_subs', 'via_server']], 'the one UPDATE only fills the new column');
     const db = new FakeD1();
-    for (const f of files.slice(0, -1)) db.db.exec(readFileSync(new URL(f, dir), 'utf8'));
+    for (const f of files.slice(0, at)) db.db.exec(readFileSync(new URL(f, dir), 'utf8'));
     db.db.exec(`INSERT INTO guilds (id, channel_id, created_at, updated_at) VALUES ('${G}', '${CH1}', 1, 1);
       INSERT INTO dm_subs (user_id, source_id, created_at) VALUES ('${PLAYER}', 'cs2', 1), ('${PLAYER}', 'fortnite', 1), ('${FRIEND}', 'cs2', 1);
       INSERT INTO panel_picks (guild_id, user_id, picks, dm, dm_games, updated_at) VALUES ('${G}', '${PLAYER}', '["cs2"]', 1, '["cs2"]', 1)`);

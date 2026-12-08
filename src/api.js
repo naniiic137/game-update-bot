@@ -17,10 +17,11 @@ import { TEST_GAP, postTest, sendTestDm, sourceFor } from './interactions.js';
 import { authOn, handleSession } from './auth.js';
 import { picker } from './api-picker.js';
 import { LATEST, planServer, resend } from './latest.js';
-import { dmsOff, setDmsOff } from './dm.js';
+import { dmsOff, setDmsOff, mutedList } from './dm.js';
 import { serverSwitches, setServerSwitches } from './server.js';
 import { helpData } from './help.js';
 import { makeIo, refreshPanel } from './panel.js';
+import { botView, serverStats, manageExtra, meExtra } from './api-web.js';
 
 const OFF_WEB = 'Your DMs from PatchPing are off (you pressed Stop these DMs). Turn them back on above (or with /mysettings in Discord), then try again.';
 
@@ -42,6 +43,10 @@ export async function handleApi(request, env, ctx, url) {
   } else if (method !== 'GET') return json({ error: 'Method not allowed.' }, 405);
 
   if (p === '/api/session' || p.startsWith('/api/session/')) return handleSession(request, env, url, p, method, body);
+  // web round 3: like /api/session, a browser's Origin, when sent, must be this site (the links are Bearer tokens, so
+  // another site can't use them anyway; this is a second lock)
+  const origin = request.headers.get('origin');
+  if (method === 'POST' && origin && origin !== url.origin && origin !== siteOf(env, url.origin)) return json({ error: 'Wrong origin.' }, 403);
   if (p.startsWith('/api/manage')) {
     const a = await auth(request, env, 'g');
     if (a.error) return a.error;
@@ -50,7 +55,7 @@ export async function handleApi(request, env, ctx, url) {
   if (p.startsWith('/api/me')) {
     const a = await auth(request, env, 'u');
     if (a.error) return a.error;
-    return me(env, a, p.slice('/api/me'.length) || '/', method, body, url);
+    return me(env, a, p.slice('/api/me'.length) || '/', method, body, url, request);
   }
   return json({ error: 'Not found.' }, 404);
 }
@@ -108,7 +113,11 @@ async function guildMeta(env, gid, fresh = false) {
   // what the bot may do in the server (@everyone + its roles), for the game picker's 'missing permission' notes
   let perms = null;
   if (me.ok && Array.isArray(ro.data)) { const by = new Map(ro.data.map((r) => [r.id, BigInt(r.permissions || '0')])); perms = by.get(gid) || 0n; for (const r of me.data?.roles || []) perms |= by.get(r) || 0n; }
-  const out = { at: Date.now(), name: String(g.data?.name || 'Server'), icon, channels, roles, perms };
+  // web round 3: the bot's own name and picture in this server (its member: nickname, else its user)
+  const bu = me.ok ? me.data?.user || {} : {};
+  const botName = String(me.data?.nick || bu.global_name || bu.username || 'PatchPing').slice(0, 64);
+  const botAvatar = /^(a_)?[0-9a-f]{32}$/.test(bu.avatar || '') && ID.test(String(bu.id || '')) ? `/api/img/user/${bu.id}/${bu.avatar}` : null;
+  const out = { at: Date.now(), name: String(g.data?.name || 'Server'), icon, channels, roles, perms, botName, botAvatar };
   meta.set(gid, out);
   return out;
 }
@@ -129,6 +138,7 @@ async function manage(env, a, p, method, body, url) {
       guild: { id: gid, name: m.name, icon: m.icon }, channel: a.guild.channel_id || null, channels: m.channels, roles: m.roles,
       games: games.map((g) => ({ ...g, last: last[g.id] || null })), updates: await recentUpdates(env, { guild: gid }, 12), failures: await failuresOf(env, { guild: gid }),
       expires: a.link.exp, limits: { custom: LIMITS.customPerServer }, picker: await picker.view(env, gid, m, games), server: await serverSwitches(env, gid),
+      bot: botView(env, m, gid), stats: await serverStats(env, gid), me: a.link.by || null, // web round 3
     });
   }
   if (p.startsWith('/panel') || p.startsWith('/picks') || p === '/role/make') return picker.route(env, a, p, method, body, url, (fresh) => guildMeta(env, gid, fresh));
@@ -139,6 +149,8 @@ async function manage(env, a, p, method, body, url) {
     return json({ results: hits.map((h) => { const cat = BY_APPID.get(h.appid); return { ...h, art: cat ? `/art/${cat.id}.webp` : `/api/img/steam/${h.appid}`, catalog: cat ? cat.id : null, on: cat ? have.has(cat.id) : have.has(`steam:${h.appid}`) || have.has(`steam:${h.appid}:all`) }; }) });
   }
   if (method !== 'POST') return json({ error: 'Not found.' }, 404);
+  const more = await manageExtra(env, a, p, method, body, url); // web round 3: test DM, leave, reset
+  if (more) return more;
 
   if (p === '/server') { // round 2: { dms?: boolean, pings?: boolean } = the server switches (/updates server)
     const patch = {};
@@ -202,9 +214,16 @@ async function manage(env, a, p, method, body, url) {
     if (!r.ok) return json({ error: `The test couldn't be posted: ${r.error}.` }, 502);
     return json({ ok: true, channel: target, pinged: r.pinged || null, note: body.ping ? r.pingNote(gm.name).replace(/<@&\d+>/g, 'the role').replace(/\*\*/g, '').replace(/`/g, '') : null });
   }
-  if (p === '/latest') { // { id?, ping? }: "Re-send latest" (one game) / "Re-send all latest", like /updates latest
+  if (p === '/latest') { // { id?, ping?, channel? }: "Re-send latest" (one game) / "Re-send all latest", like /updates latest
     if (body.id != null && typeof body.id !== 'string') return json({ error: 'Unknown game.' }, 404);
-    const plan = await planServer(env, gid, { game: body.id || null, ping: body.ping === true });
+    let here = null; // web round 3: channel = all of them in that one channel (= /updates latest where:here)
+    if (body.channel != null) {
+      const m = await guildMeta(env, gid);
+      if (m.error) return json({ error: "Discord couldn't be reached. Try again." }, 502);
+      if (!m.channels.some((c) => c.id === body.channel)) return json({ error: 'Pick a text channel of this server.' }, 400);
+      here = body.channel;
+    }
+    const plan = await planServer(env, gid, { game: body.id || null, ping: body.ping === true, ...(here ? { where: 'here', here } : {}) });
     if (plan.error) return json({ error: plan.error.replace(/\*\*/g, '').replace(/`/g, '') }, body.id && /Pick a game/.test(plan.error) ? 404 : 400);
     if (!(await cooldown(env, 'latest:' + gid, LATEST.gap))) return json({ error: 'One re-send a minute per server, please. Try again in a minute.' }, 429);
     const r = await resend(env, makeDiscord(env), plan.items, { site: siteOf(env, url.origin) });
@@ -214,15 +233,17 @@ async function manage(env, a, p, method, body, url) {
   return json({ error: 'Not found.' }, 404);
 }
 
-async function me(env, a, p, method, body, url) {
+async function me(env, a, p, method, body, url, request) {
   const uid = a.link.id;
+  const more = await meExtra(env, a, p, method, body, url, request); // web round 3: servers, picks, Ping me here, unmute
+  if (more) return more;
   if (p === '/' && method === 'GET') {
     let name = null, avatar = null;
     const r = await makeDiscord(env)('GET', `/users/${uid}`);
     if (r.ok) { name = r.data?.global_name || r.data?.username || null; if (/^(a_)?[0-9a-f]{32}$/.test(r.data?.avatar || '')) avatar = `/api/img/user/${uid}/${r.data.avatar}`; }
     const games = await userGames(env, uid);
     const last = await lastByGame(env, games.filter((g) => g.enabled).map((g) => g.id));
-    return json({ user: { id: uid, name, avatar }, blocked: !!a.user?.blocked_at, dmsOff: await dmsOff(env, uid), games: games.map((g) => ({ ...g, last: last[g.id] || null })), updates: await recentUpdates(env, { user: uid }, 12), failures: await failuresOf(env, { user: uid }, 5), expires: a.link.exp });
+    return json({ user: { id: uid, name, avatar }, blocked: !!a.user?.blocked_at, dmsOff: await dmsOff(env, uid), games: games.map((g) => ({ ...g, last: last[g.id] || null })), updates: await recentUpdates(env, { user: uid }, 12), failures: await failuresOf(env, { user: uid }, 5), expires: a.link.exp, muted: await mutedList(env, uid) });
   }
   if (method !== 'POST') return json({ error: 'Not found.' }, 404);
   if (p === '/game') {

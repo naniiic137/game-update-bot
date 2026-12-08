@@ -80,8 +80,8 @@ export async function handleAuth(request, env, url) {
     const who = await signInWith(env, code, verifier, redirectUri(env, url));
     if (!who) return redirect('/servers?signin=failed', [clear]);
     const raw = random(32), now = Date.now();
-    await env.DB.prepare('INSERT INTO web_sessions (id, user_id, name, avatar, guilds, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)')
-      .bind(await sha256hex(raw), who.id, who.name, who.avatar, JSON.stringify(who.guilds), now, now + SESSION_DAYS * 86400000).run();
+    await env.DB.prepare('INSERT INTO web_sessions (id, user_id, name, avatar, guilds, member_guilds, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)')
+      .bind(await sha256hex(raw), who.id, who.name, who.avatar, JSON.stringify(who.guilds), JSON.stringify(who.all), now, now + SESSION_DAYS * 86400000).run();
     return redirect(next === 'me' ? '/me?from=signin' : '/servers', [clear, cookie(url, COOKIE, await sign(env, raw), SESSION_DAYS * 86400)]);
   }
   return new Response('Not found', { status: 404 });
@@ -98,12 +98,15 @@ async function signInWith(env, code, verifier, redirect_uri) {
   const auth = { authorization: `Bearer ${tok.access_token}` };
   const [me, guilds] = await Promise.all([call('/users/@me', { headers: auth }), call('/users/@me/guilds', { headers: auth })]);
   if (!me?.id || !/^\d{15,25}$/.test(me.id)) return null;
-  const mine = (Array.isArray(guilds) ? guilds : []).filter((g) => {
-    if (!/^\d{15,25}$/.test(String(g?.id))) return false;
+  const valid = (Array.isArray(guilds) ? guilds : []).filter((g) => /^\d{15,25}$/.test(String(g?.id)));
+  const brief = (g) => ({ id: g.id, name: String(g.name || 'Server').slice(0, 100), icon: /^(a_)?[0-9a-f]{32}$/.test(g.icon || '') ? g.icon : null });
+  const mine = valid.filter((g) => {
     if (g.owner) return true;
     try { return (BigInt(g.permissions || '0') & (PERMS.MANAGE_GUILD | PERMS.ADMINISTRATOR)) !== 0n; } catch { return false; }
-  }).slice(0, 200).map((g) => ({ id: g.id, name: String(g.name || 'Server').slice(0, 100), icon: /^(a_)?[0-9a-f]{32}$/.test(g.icon || '') ? g.icon : null }));
-  return { id: me.id, name: String(me.global_name || me.username || 'you').slice(0, 64), avatar: /^(a_)?[0-9a-f]{32}$/.test(me.avatar || '') ? me.avatar : null, guilds: mine };
+  }).slice(0, 200).map(brief);
+  // web round 3: every server they are in (their personal page lists the ones PatchPing is in, to pick their games)
+  const all = valid.slice(0, 200).map(brief);
+  return { id: me.id, name: String(me.global_name || me.username || 'you').slice(0, 64), avatar: /^(a_)?[0-9a-f]{32}$/.test(me.avatar || '') ? me.avatar : null, guilds: mine, all };
 }
 
 export async function sessionOf(request, env, now = Date.now()) {
@@ -112,8 +115,10 @@ export async function sessionOf(request, env, now = Date.now()) {
   if (!raw) return null;
   const row = await env.DB.prepare('SELECT * FROM web_sessions WHERE id = ?1').bind(await sha256hex(raw)).first();
   if (!row || row.expires_at <= now) return null;
-  let guilds = []; try { guilds = JSON.parse(row.guilds) || []; } catch { guilds = []; }
-  return { ...row, guilds, raw };
+  let guilds = [], memberGuilds = [];
+  try { guilds = JSON.parse(row.guilds) || []; } catch { guilds = []; }
+  try { memberGuilds = JSON.parse(row.member_guilds || '[]') || []; } catch { memberGuilds = []; }
+  return { ...row, guilds, memberGuilds, raw };
 }
 
 // does this person manage this server right now? (the bot asks Discord: the server's owner and roles, the member's roles)
