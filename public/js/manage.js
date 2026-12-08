@@ -99,6 +99,22 @@ function render() {
   const channelPanel = h('div.panel', {}, h('div.panel-head', {}, h('h2', {}, 'Update channel'), h('span.muted', {}, 'Where updates go unless a game has its own channel')),
     h('div.panel-body', {}, h('div.toolbar', {}, h('div', { style: 'flex:1 1 220px;min-width:0' }, mainSel), testBtn), resendRow));
 
+  // ---- round 2: the server switches (= /updates server): DMs from this server, pings in this server
+  const sw = data.server || { dms: true, pings: true };
+  const swRow = (key, name, onText, offText) => {
+    const hint = h('p.hint', {}, sw[key] ? onText : offText);
+    const el = switchEl(sw[key], name, async (on) => {
+      const r = await call('/server', { method: 'POST', body: { [key]: on } });
+      sw[key] = r.server[key]; data.server = r.server; hint.textContent = sw[key] ? onText : offText;
+      toast(`${name}: ${sw[key] ? 'on' : 'off'}`);
+    });
+    return h('div.opt-row', { 'data-switch': key }, h('div', { style: 'min-width:0;flex:1' }, h('div.opt-name', {}, name), hint), el);
+  };
+  const serverPanel = h('div.panel', { id: 'server-switches' }, h('div.panel-head', {}, h('h2', {}, 'Server switches'), h('span.muted', {}, 'For the whole server (= /updates server)')),
+    h('div.panel-body.stack-tight', {},
+      swRow('dms', 'DMs from this server', "On: members who press DM me on the game picker get their games in DMs.", "Off: PatchPing sends no DM that comes from this server, and the game picker hides DM me. Games members turned on in their own DM games still come."),
+      swRow('pings', 'Pings in this server', "On: update posts mention each game's ping role (and the All games role).", 'Off: update posts still go to the channels, but mention nobody.')));
+
   // ---- the game picker (members react to get a game's role)
   const picker = data.picker ? pickerSection({ data, call, chName, roleName, changed: () => {
     // "Make channel" makes it the update channel, and new channels or roles show in the menus
@@ -235,9 +251,9 @@ function render() {
     h('div.panel', {}, h('div.panel-head', {}, h('h2', {}, 'Problems')), probs),
     h('div.panel', {}, h('div.panel-head', {}, h('h2', {}, 'Good to know')), h('div.panel-body.small.muted', {},
       h('p', {}, 'Changes save right away. Tap a game for its channel, its ping role and the tests.'),
-      h('p', { style: 'margin:0' }, 'Only admins can use PatchPing in this server. Members can still get updates in their own DMs with /updates dm in their DMs with PatchPing.'))));
+      h('p', { style: 'margin:0' }, 'Only staff (Manage Server or Administrator) can use /updates here. Members change their own games, pings and DMs with /mysettings.'))));
 
-  root.replaceChildren(head, warn || '', channelPanel, picker || '', bar, grid, h('div.cols-2', {}, addPanel, side));
+  root.replaceChildren(head, warn || '', channelPanel, serverPanel, picker || '', bar, grid, h('div.cols-2', {}, addPanel, side));
 }
 
 load();

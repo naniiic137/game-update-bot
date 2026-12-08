@@ -390,3 +390,13 @@ input.emoji-in { width: 100%; min-height: 38px; padding: 0 4px; text-align: cent
   .frame-body { padding: 12px; }
   section { padding: 34px 0; }
 }
+
+/* round 2: Commands and settings (For members / For staff), the server switches, Leave server */
+.help-switch { margin: 0 0 14px; }
+.help-h { font-size: 1.02rem; margin: 18px 0 8px; }
+.cmds .ex { color: var(--muted); font-size: .86rem; margin-top: 4px; }
+.cmds .opts { margin: 6px 0 0; padding-left: 1.1em; color: var(--muted); font-size: .86rem; }
+.cmds .opts li { margin: 2px 0; }
+.leave-box { grid-column: 1 / -1; border: 1px solid var(--bad); border-radius: 12px; padding: 10px 12px; font-size: .9rem; }
+.leave-box p { margin: 0 0 8px; }
+.server .tag.left { color: var(--muted); }

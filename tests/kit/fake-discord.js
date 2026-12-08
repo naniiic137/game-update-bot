@@ -42,6 +42,7 @@ export function fakeDiscord() {
     positionCalls: [], pinCalls: [], // 06/12: the channels' order, pins
     clock: () => Date.now(),
     gone: new Set(), refuse: new Map(), kicked: new Set(), closedDms: new Set(), limits: [], down: false,
+    left: [], refuseLeave: false, // round 2: the servers PatchPing was asked to leave; true = Discord fails the leave
   };
   const channelGuild = (id) => Object.values(s.guilds).find((g) => g.channels.some((c) => c.id === id))?.id || null;
   let n = 900000000000000000n;
@@ -192,6 +193,14 @@ export function fakeDiscord() {
     }
     const bearer = /^Bearer at-(\d+)$/.exec(headers.get('authorization') || '');
     if (path === '/users/@me' && method === 'GET') return bearer && s.users[bearer[1]] ? res(200, s.users[bearer[1]]) : res(401, { message: '401: Unauthorized', code: 0 });
+    // round 2: PatchPing leaving a server (/updates leave, "Leave server"): it is no longer in it afterwards
+    if ((m = path.match(/^\/users\/@me\/guilds\/(\d+)$/)) && method === 'DELETE') {
+      s.left.push(m[1]);
+      if (s.refuseLeave) return res(500, { message: 'Internal Server Error', code: 0 });
+      if (!s.guilds[m[1]] || s.kicked.has(m[1])) return res(404, { message: 'Unknown Guild', code: 10004 });
+      s.kicked.add(m[1]); delete s.members[m[1]]?.[APP];
+      return new Response(null, { status: 204 });
+    }
     if (path === '/users/@me/guilds' && method === 'GET') return bearer ? res(200, s.userGuilds[bearer[1]] || []) : res(401, { message: '401: Unauthorized', code: 0 });
     if ((m = path.match(/^\/guilds\/(\d+)\/members\/(\d+)$/)) && method === 'GET') {
       const lim = limited('memberGet'); if (lim) return lim;

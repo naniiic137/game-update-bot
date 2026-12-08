@@ -28,8 +28,8 @@ export function pickerSection(ctx) {
     const line = (emoji, name, role, more = '') => h('div.pv-line', {}, h('span.pv-e', {}, emojiText(emoji)), h('b', {}, name), role ? h('span.ping', {}, ctx.roleName(role)) : null, more ? h('span.pv-more', {}, more) : null);
     const lines = shown.length ? shown.map((g) => line(g.emoji, g.short || g.name, g.role)) : [h('div.pv-empty', {}, p.games.length ? 'The games get their roles when you post it.' : 'Switch some games on first.')];
     if (p.allRole) lines.push(line(p.allEmoji, 'All games', p.allRole, 'every update'));
-    if (p.dm) lines.push(line(p.dmEmoji, 'DM me too', null, 'their games in DMs'));
-    const rx = [...shown.map((g) => g.emoji), ...(p.allRole ? [p.allEmoji] : []), ...(p.dm ? [p.dmEmoji] : [])];
+    if (p.dmShown ?? p.dm) lines.push(line(p.dmEmoji, 'DM me too', null, 'their games in DMs'));
+    const rx = [...shown.map((g) => g.emoji), ...(p.allRole ? [p.allEmoji] : []), ...((p.dmShown ?? p.dm) ? [p.dmEmoji] : [])];
     return h('div.discord.pv', { 'aria-label': 'Preview of the game picker' },
       h('div.msg', {}, h('div.ava', {}, h('span', { 'aria-hidden': 'true' }, 'P')),
         h('div', { style: 'min-width:0;flex:1' }, h('div.who', {}, 'PatchPing', h('span', {}, 'BOT')),
@@ -140,7 +140,7 @@ export function pickerSection(ctx) {
     const roles = ctx.data.roles.map((r) => [r.id, '@' + r.name]);
     const settings = h('div.stack-tight', {},
       optRow('Lock picks', LOCK(p.lockMinutes), p.lock, 'lock'),
-      optRow('"DM me" reaction', 'Members also get the games they pick in their DMs (only if their DMs are open; if not, the reaction is removed).', p.dm, 'dm'),
+      optRow('"DM me" reaction', p.serverDmsOff ? 'Hidden for now: DMs from this server are off (Server switches above). This saves the choice for when they are on again.' : 'Members also get the games they pick in their DMs (only if their DMs are open; if not, the reaction is removed).', p.dm, 'dm'),
       optRow('Ping All games in updates', 'Update posts mention the All games role along with the game\'s role.', p.pingAll, 'pingAll'),
       h('div.grid2', {},
         select('Picker channel', p.channel, channels, `Update channel${p.updateChannel ? ' (' + ctx.chName(p.updateChannel) + ')' : ''}`, (v) => save('/panel/settings', { channel: v }, 'Picker channel saved')),

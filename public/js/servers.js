@@ -14,6 +14,29 @@ async function open(gid, btn) {
   catch (e) { toast(e.message, true); btn.disabled = false; }
 }
 
+// round 2: "Leave server": a confirm right in the tile (nothing happens until "Yes, leave" is pressed). PatchPing
+// leaves the server; its settings are kept 30 days, so adding it back in that time restores them.
+function askLeave(g, tile, invite) {
+  if (tile.querySelector('.leave-box')) return;
+  const yes = h('button.btn.btn-danger.btn-small', { type: 'button', 'data-confirm-leave': g.id }, 'Yes, leave');
+  const no = h('button.btn.btn-ghost.btn-small', { type: 'button' }, 'Cancel');
+  const box = h('div.leave-box', { role: 'alert' }, h('p', {}, `PatchPing leaves ${g.name}: it stops posting there, the game picker stops, and DMs from that server stop. Its settings are kept 30 days: add it back before then and they come back.`), h('div.btn-row', {}, yes, no));
+  no.addEventListener('click', () => box.remove());
+  yes.addEventListener('click', async () => {
+    yes.disabled = true; no.disabled = true;
+    try {
+      const r = await api('/api/session/leave', { method: 'POST', body: { guild: g.id, confirm: true } });
+      g.bot = false;
+      const until = new Date(r.until).toLocaleDateString();
+      box.replaceChildren(h('p', { style: 'margin:0' }, `PatchPing left ${g.name}. Settings kept until ${until}.`));
+      tile.querySelector('.tag').className = 'tag left'; tile.querySelector('.tag').textContent = 'PatchPing left';
+      tile.querySelector('.btn-row').replaceChildren(h('a.btn.btn-ghost.btn-small', { href: invite(g.id), rel: 'noopener' }, 'Add PatchPing back'));
+      toast(`PatchPing left ${g.name}`);
+    } catch (e) { toast(e.message, true); yes.disabled = false; no.disabled = false; }
+  });
+  tile.append(box);
+}
+
 (async () => {
   const [s, pub] = await Promise.all([session(), api('/api/public').catch(() => null)]);
   const why = new URLSearchParams(location.search).get('signin');
@@ -32,10 +55,13 @@ async function open(gid, btn) {
       h('div.btn-row', {}, h('button.btn.btn-ghost.btn-small', { type: 'button', on: { click: openMyPage } }, ICONS.dm(), 'My DM updates'), h('button.btn.btn-ghost.btn-small', { type: 'button', on: { click: signOut } }, ICONS.out(), 'Sign out')));
     const invite = (gid) => (pub?.invite ? `${pub.invite}&guild_id=${gid}&disable_guild_select=true` : '/');
     const tiles = s.servers.map((g) => {
+      const tile = h('div.server', { 'data-server': g.id });
       const actions = g.bot
-        ? [h('button.btn.btn-primary.btn-small', { type: 'button', on: { click: (e) => open(g.id, e.currentTarget) } }, 'Open dashboard')]
+        ? [h('button.btn.btn-primary.btn-small', { type: 'button', on: { click: (e) => open(g.id, e.currentTarget) } }, 'Open dashboard'),
+          h('button.btn.btn-danger.btn-small', { type: 'button', 'data-leave': g.id, on: { click: () => askLeave(g, tile, invite) } }, 'Leave server')]
         : [h('a.btn.btn-ghost.btn-small', { href: invite(g.id), rel: 'noopener' }, 'Add PatchPing'), h('button.btn.btn-ghost.btn-small', { type: 'button', title: 'Already added it? Open its dashboard', on: { click: (e) => open(g.id, e.currentTarget) } }, 'Open')];
-      return h('div.server', { 'data-server': g.id }, avatar(g.icon, g.name, 's-icon'), h('div', { style: 'min-width:0' }, h('b', {}, g.name), h('span.tag' + (g.bot ? '.ok' : '.off'), {}, g.bot ? 'PatchPing is here' : 'Not added yet')), h('div.btn-row', {}, ...actions));
+      tile.append(avatar(g.icon, g.name, 's-icon'), h('div', { style: 'min-width:0' }, h('b', {}, g.name), h('span.tag' + (g.bot ? '.ok' : '.off'), {}, g.bot ? 'PatchPing is here' : 'Not added yet')), h('div.btn-row', {}, ...actions));
+      return tile;
     });
     root.replaceChildren(head, notice || '', tiles.length ? h('div.servers', {}, ...tiles)
       : h('div.note', {}, "You don't manage any server yet (Manage Server or Administrator is needed). You can still get updates in your DMs: press My DM updates."));
