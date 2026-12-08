@@ -11,6 +11,7 @@
 import { makeDiscord, editOriginal, explain, CANNOT_DM } from './discord.js';
 import { ALL, makeIo, panelConfig, getPanel, savePanel, postPanel, refreshPanel, forgetSomewhere, makeChannel, makeRoles, getPicks, setPicksSomewhere, repairSomewhere, repairText, permsHelp, missingOf, LOCK_GRACE, isLocked, setDmFor, setPingsFor, pickerChannelFlow, OPEN_ID } from './panel.js';
 import { helpPage, HELP_PAGES } from './help.js';
+import { madePlan, cleanText } from './cleanup.js';
 import { serverSwitches, setServerSwitches, switchesText, switchesHelp, isOwner, leaveConfirm, leaveServer, LEAVE_ID, LEAVE_NO, KEEP_DAYS } from './server.js';
 import { parseEmoji } from './emoji.js';
 import { makeNet, steamSearch } from './sources.js';
@@ -144,7 +145,7 @@ export async function handleInteraction(env, i, ctx, origin) {
   if (!installedHere(i)) return notHere(env, gid);
   if (sub === 'list') return listCommand(env, i, gid);
   if (sub === 'server') return serverCommand(env, i, ctx, o, gid);
-  if (sub === 'leave') return reply('', leaveConfirm(gid));
+  if (sub === 'leave') return reply('', leaveConfirm(gid, await madePlan(env, gid)));
   if (sub === 'latest') return latestCommand(env, i, ctx, o, gid, site);
 
   if (sub === 'setup' && o.create?.value) return setupCreate(env, i, ctx, o, gid);
@@ -806,8 +807,9 @@ async function leaveButton(env, i, ctx) {
   if (!canManage(i) && !isOwner(env, uid)) return reply(NOT_ADMIN);
   defer(ctx, env, i, async (dc) => {
     const r = await leaveServer(env, dc, gid, { by: uid });
-    if (!r.ok) return { content: `❌ PatchPing couldn't leave this server: ${r.error}. Nothing changed. Try again, or remove it in **Server Settings → Integrations**.` };
-    return { content: `👋 **PatchPing left this server.** Its settings are kept ${KEEP_DAYS} days (until <t:${Math.floor(r.until / 1000)}:D>): add it back before then and they come back.` };
+    const done = r.clean ? cleanText(r.clean) : '';
+    if (!r.ok) return { content: clip(`❌ PatchPing couldn't leave this server: ${r.error}. ${done ? done + ' ' : 'Nothing changed. '}Try again, or remove it in **Server Settings → Integrations**.`, 1900) };
+    return { content: clip(`👋 **PatchPing left this server.** ${done ? safe(done) + '\n' : ''}Its settings are kept ${KEEP_DAYS} days (until <t:${Math.floor(r.until / 1000)}:D>): add it back before then and they come back (\`/updates setup\` and \`/updates panel\` make new channels and roles).`, 1900) };
   });
   return { type: 6 };
 }

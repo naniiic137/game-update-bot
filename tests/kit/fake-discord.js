@@ -42,7 +42,8 @@ export function fakeDiscord() {
     positionCalls: [], pinCalls: [], // 06/12: the channels' order, pins
     clock: () => Date.now(),
     gone: new Set(), refuse: new Map(), kicked: new Set(), closedDms: new Set(), limits: [], down: false,
-    left: [], refuseLeave: false, // round 2: the servers PatchPing was asked to leave; true = Discord fails the leave
+    left: [], refuseLeave: false, deleted: [], // deleted: every DELETE of a channel or role (08/12)
+    // round 2: the servers PatchPing was asked to leave; true = Discord fails the leave
   };
   const channelGuild = (id) => Object.values(s.guilds).find((g) => g.channels.some((c) => c.id === id))?.id || null;
   let n = 900000000000000000n;
@@ -118,6 +119,27 @@ export function fakeDiscord() {
       const role = { id: String(++n), name: body.name, color: body.color || 0, mentionable: !!body.mentionable, hoist: !!body.hoist, permissions: body.permissions || '0', position: 1, managed: false };
       s.guilds[m[1]].roles.push(role);
       return res(200, role);
+    }
+    // 08/12: deleting what PatchPing made (leaving a server): s.noPerms 'deleteChannels' / 'deleteRoles' refuse,
+    // s.above roles are refused (above PatchPing's own), s.limits { kind: 'delete' } answers 429 once
+    if ((m = path.match(/^\/guilds\/(\d+)\/roles\/(\d+)$/)) && method === 'DELETE') {
+      const lim = limited('delete'); if (lim) return lim;
+      s.deleted.push({ kind: 'role', id: m[2], reason });
+      const list = s.guilds[m[1]]?.roles || [], i = list.findIndex((r) => r.id === m[2]);
+      if (i < 0) return res(404, { message: 'Unknown Role', code: 10011 });
+      if (s.noPerms.has('deleteRoles') || s.above.has(m[2]) || list[i].managed) return refused();
+      list.splice(i, 1);
+      for (const mem of Object.values(s.members[m[1]] || {})) { const k = mem.indexOf(m[2]); if (k >= 0) mem.splice(k, 1); }
+      return new Response(null, { status: 204 });
+    }
+    if ((m = path.match(/^\/channels\/(\d+)$/)) && method === 'DELETE') {
+      const lim = limited('delete'); if (lim) return lim;
+      s.deleted.push({ kind: 'channel', id: m[1], reason });
+      const g = channelGuild(m[1]);
+      if (!g || s.gone.has(m[1])) return res(404, { message: 'Unknown Channel', code: 10003 });
+      if (s.noPerms.has('deleteChannels')) return refused();
+      s.guilds[g].channels = s.guilds[g].channels.filter((c) => c.id !== m[1]);
+      return res(200, { id: m[1] });
     }
     if ((m = path.match(/^\/guilds\/(\d+)\/channels$/)) && method === 'POST') {
       if (s.noPerms.has('channels')) return refused();

@@ -628,6 +628,8 @@ export function channelOverwrites(gid, botId, perms = null) {
     { id: botId, type: 1, allow: String(BOT_ALLOW & mask), deny: '0' },
   ];
 }
+// 08/12: what PatchPing made itself, so leaving deletes exactly that (migrations/0010_made_items.sql, src/cleanup.js)
+export const recordMade = (env, gid, kind, id, name, now = Date.now()) => env.DB.prepare('INSERT OR IGNORE INTO made_items (guild_id, item_id, kind, name, created_at) VALUES (?1, ?2, ?3, ?4, ?5)').bind(gid, String(id), kind, name ? clip(String(name), 100) : null, now).run();
 export const CHANNEL_TOPIC = 'Game updates from PatchPing. React on the game picker to get pinged for the games you play.';
 const refused = (r, perm) => (r.code === MISSING_PERMS || r.status === 403 ? { ok: false, missing: [perm], error: explain(r) } : { ok: false, error: explain(r) });
 
@@ -645,6 +647,7 @@ export async function makeChannel(io, gid, { category = false, name = 'game-upda
     const c = await dc('POST', `/guilds/${gid}/channels`, { name: 'Game updates', type: 4 });
     if (!c.ok) return refused(c, 'MANAGE_CHANNELS');
     parent = c.data.id;
+    await recordMade(env, gid, 'category', parent, 'Game updates');
   }
   perms = (await botPerms(dc, env, gid)) ?? perms; // the server-wide ones (the overwrites can't go past them)
   const clean = String(name || 'game-updates').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 90) || 'game-updates';
@@ -653,6 +656,7 @@ export async function makeChannel(io, gid, { category = false, name = 'game-upda
   await ensureGuild(env, gid, r.data.id);
   await setGuildChannel(env, gid, r.data.id);
   await savePanel(env, gid, { made_channel_id: r.data.id });
+  await recordMade(env, gid, 'channel', r.data.id, clean);
   return { ok: true, channel: r.data.id, category: parent };
 }
 
@@ -674,6 +678,7 @@ export async function makeRoles(io, gid, { games = [], all = false, perms = null
     const r = await dc('POST', `/guilds/${gid}/roles`, { name, color: color || 0, mentionable, hoist: false, permissions: '0' });
     if (!r.ok) { if (r.code === MISSING_PERMS || r.status === 403) { out.ok = false; out.missing = ['MANAGE_ROLES']; } else out.failed.push(`${name}: ${explain(r)}`); return null; }
     roles.push(r.data); out.made.push(name);
+    await recordMade(env, gid, 'role', r.data.id, name); // only roles it made (not one of that name it reused)
     return r.data.id;
   };
   for (const g of games) {
@@ -716,6 +721,7 @@ export async function makePickerChannel(io, gid, { perms = null } = {}) {
   const r = await dc('POST', `/guilds/${gid}/channels`, { name: PICKER_CHANNEL, type: 0, topic: PICKER_TOPIC, position: 0, ...(parent ? { parent_id: parent } : {}), permission_overwrites: channelOverwrites(gid, env.APP_ID, perms) });
   if (!r.ok) return refused(r, 'MANAGE_CHANNELS');
   await savePanel(env, gid, { picker_channel_id: r.data.id });
+  await recordMade(env, gid, 'channel', r.data.id, PICKER_CHANNEL);
   // the top: the new channel first, then the other text channels next to it in the order they had
   const after = chans.filter((c) => c.id !== r.data.id && TEXTISH.has(c.type) && (c.parent_id || null) === parent).sort(byPosition);
   const pos = await dc('PATCH', `/guilds/${gid}/channels`, [{ id: r.data.id, position: 0 }, ...after.map((c, n) => ({ id: c.id, position: n + 1 }))]);

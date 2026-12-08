@@ -65,7 +65,7 @@ export const COMMAND_HELP = [
     what: "Gives a private 30-minute link to this server's dashboard.", example: '/updates web',
     options: { revoke: 'True: cancel every older link for this server first' } },
   { cmd: 'updates leave', who: STAFF, short: 'Make PatchPing leave this server (asks you to confirm)',
-    what: 'Makes PatchPing leave this server after a confirm; its settings are kept 30 days in case you add it back.', example: '/updates leave' },
+    what: 'After a confirm, deletes the channels and roles PatchPing made, then leaves; settings kept 30 days.', example: '/updates leave' },
   { cmd: 'updates help', who: STAFF, short: 'How PatchPing works: every command and setting',
     what: 'This guide (it opens on the staff section).', example: '/updates help' },
   // ---- members: everyone, anywhere
@@ -98,7 +98,7 @@ export const SETTING_HELP = [
   { name: 'Staff role', who: STAFF, where: '/updates panel staff · dashboard → Game picker',
     what: "Besides Manage Server, this role may change members' picks (/updates picks)." },
   { name: 'Leave server', who: STAFF, where: '/updates leave (also the bot owner, any server) · website → Your servers (servers you manage)',
-    what: 'PatchPing leaves the server after a confirm; settings are kept 30 days, so adding it back restores them.' },
+    what: 'After a confirm, PatchPing deletes the channels and roles it made there (only those), then leaves. Settings are kept 30 days: adding it back restores them (setup makes new channels and roles).' },
   // members (their own)
   { name: 'Your games', who: MEMBERS, where: '/mysettings · Pick my games on the game picker · reactions',
     what: "Each game you pick gives you its role, so its update posts ping you. Every game = the All games role." },

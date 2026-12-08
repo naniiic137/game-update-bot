@@ -17,7 +17,8 @@ import { siteOf, PERMS } from './site.js';
 import { makeLink } from './links.js';
 import { makeDiscord, API, UA } from './discord.js';
 import { getGuild, ensureGuild } from './store.js';
-import { leaveServer, KEEP_DAYS } from './server.js';
+import { leaveServer, leavePlanText, KEEP_DAYS } from './server.js';
+import { madePlan, cleanText } from './cleanup.js';
 
 export const SESSION_DAYS = 7;
 const COOKIE = 'pp_session', STATE = 'pp_oauth', STATE_MINUTES = 10, SCOPES = 'identify guilds';
@@ -168,14 +169,20 @@ export async function handleSession(request, env, url, p, method, body) {
   // happens). Only a server the person manages right now (Discord is asked again), where PatchPing is.
   if (p === '/api/session/leave') {
     const gid = String(body.guild || '');
+    // 08/12: { guild, preview: true } = what leaving would delete (the confirm shows it), nothing changes
+    if (body.preview === true) {
+      if (!s.guilds.some((g) => g.id === gid)) return json({ error: "You don't manage that server (sign out and in again if that changed)." }, 403);
+      const plan = await madePlan(env, gid);
+      return json({ plan: { channels: plan.channels.map((c) => c.name), roles: plan.roles.length, picker: !!plan.picker, unsure: plan.unsure }, text: leavePlanText(plan).replace(/\*\*/g, '').replace(/`/g, '') });
+    }
     if (body.confirm !== true) return json({ error: 'Confirm first: PatchPing only leaves after you confirm.', code: 'confirm' }, 400);
     if (!s.guilds.some((g) => g.id === gid)) return json({ error: "You don't manage that server (sign out and in again if that changed)." }, 403);
     const live = await managesNow(env, gid, s.user_id);
     if (!live.ok && live.why === 'bot') return json({ error: "PatchPing isn't in that server.", code: 'gone' }, 409);
     if (!live.ok) return json({ error: "Discord says you can't manage that server (Manage Server or Administrator is needed)." }, 403);
     const r = await leaveServer(env, makeDiscord(env), gid, { by: s.user_id });
-    if (!r.ok) return json({ error: `PatchPing couldn't leave: ${r.error}. Nothing changed.` }, 502);
-    return json({ ok: true, until: r.until, days: KEEP_DAYS });
+    if (!r.ok) return json({ error: `PatchPing couldn't leave: ${r.error}. ${r.clean ? cleanText(r.clean) || 'Nothing changed.' : 'Nothing changed.'}`, clean: r.clean || null }, 502);
+    return json({ ok: true, until: r.until, days: KEEP_DAYS, clean: r.clean || null, text: r.clean ? cleanText(r.clean) : '' });
   }
   if (p === '/api/session/open') {
     const gid = String(body.guild || '');

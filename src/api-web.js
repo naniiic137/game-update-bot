@@ -13,7 +13,8 @@ import { PERMS, PERM_NAMES, reinviteUrl, siteOf } from './site.js';
 import { serverGames, cooldown, getGuild } from './store.js';
 import { json, ID, parse } from './util.js';
 import { managesNow, sessionOf } from './auth.js';
-import { isOwner, leaveServer, KEEP_DAYS } from './server.js';
+import { isOwner, leaveServer, leavePlanText, KEEP_DAYS } from './server.js';
+import { madePlan, cleanText } from './cleanup.js';
 import { dmsOff, serverDmsOff, mutedList, unmuteGame } from './dm.js';
 import { sendTestDm, sourceFor, TEST_GAP, PING_GAP } from './interactions.js';
 import { ALL, LOCK_GRACE, makeIo, panelConfig, getPicks, isLocked, setPicksSomewhere, setPingsFor, setDmFor, refreshPanel } from './panel.js';
@@ -90,13 +91,17 @@ export async function manageExtra(env, a, p, method, body, url) {
     return r.ok ? json({ ok: true }) : bad(r.error, 502, { closed: !!r.closed });
   }
   if (p === '/leave') { // { confirm: true }: PatchPing leaves this server (= /updates leave); settings kept 30 days
+    if (body.preview === true) { // 08/12: what leaving would delete (the confirm shows it); nothing changes
+      const plan = await madePlan(env, gid);
+      return json({ plan: { channels: plan.channels.map((c) => c.name), roles: plan.roles.length, picker: !!plan.picker, unsure: plan.unsure }, text: leavePlanText(plan).replace(/\*\*/g, '').replace(/`/g, '') });
+    }
     if (body.confirm !== true) return bad('Confirm first: PatchPing only leaves after you confirm.', 400, { code: 'confirm' });
     const s = await stillStaff(env, a);
     if (s.error) return s.error;
     if (!(await cooldown(env, 'danger:' + gid, DANGER_GAP))) return bad('One moment: the last change is still being made.', 429);
     const r = await leaveServer(env, makeDiscord(env), gid, { by: s.by });
-    if (!r.ok) return bad(`PatchPing couldn't leave: ${r.error}. Nothing changed.`, 502);
-    return json({ ok: true, until: r.until, days: KEEP_DAYS });
+    if (!r.ok) return bad(`PatchPing couldn't leave: ${r.error}. ${r.clean ? cleanText(r.clean) || 'Nothing changed.' : 'Nothing changed.'}`, 502, { clean: r.clean || null });
+    return json({ ok: true, until: r.until, days: KEEP_DAYS, clean: r.clean || null, text: r.clean ? cleanText(r.clean) : '' });
   }
   if (p === '/reset') { // { confirm: true, scope: 'switches' | 'everything' }
     if (body.confirm !== true) return bad('Confirm first: nothing is reset until you confirm.', 400, { code: 'confirm' });
