@@ -24,6 +24,10 @@ const bad = (error, status = 400, extra = {}) => json({ error, ...extra }, statu
 export const OFF_WEB = 'Your DMs from PatchPing are off (you pressed Stop these DMs). Turn them back on above (or with /mysettings in Discord), then try again.';
 export const DANGER_GAP = 10000; // leave / reset: one every 10 s per server (a double click does nothing twice)
 export const PICK_GAP = 2000; // a member's picks from the website: one change every 2 s per server
+export const SERVER_GAP = 5000; // GET /api/me/server: Discord is asked at most once every 5 s per person and server
+const seen = new Map(); // `${uid}:${gid}` → { at, view } (this Worker instance; at most 500 kept)
+const remember = (k, view) => { seen.delete(k); seen.set(k, { at: Date.now(), view }); if (seen.size > 500) seen.delete(seen.keys().next().value); };
+export const forgetMemberCache = () => seen.clear(); // tests
 
 // ---- what the bot may do in the server (the server-wide permissions of its roles), for the dashboard's "missing
 // permission" notes: each control says which one it needs. Channel overrides can still take one away in a channel.
@@ -100,7 +104,7 @@ export async function manageExtra(env, a, p, method, body, url) {
     if (s.error) return s.error;
     if (!(await cooldown(env, 'danger:' + gid, DANGER_GAP))) return bad('One moment: the last change is still being made.', 429);
     const r = await leaveServer(env, makeDiscord(env), gid, { by: s.by });
-    if (!r.ok) return bad(`PatchPing couldn't leave: ${r.error}. ${r.clean ? cleanText(r.clean) || 'Nothing changed.' : 'Nothing changed.'}`, 502, { clean: r.clean || null });
+    if (!r.ok) return bad(`PatchPing couldn't leave: ${r.error}. ${r.clean ? cleanText(r.clean) || 'Nothing changed.' : 'Nothing changed.'}`, r.more ? 409 : 502, { clean: r.clean || null, ...(r.more ? { code: 'more' } : {}) });
     return json({ ok: true, until: r.until, days: KEEP_DAYS, clean: r.clean || null, text: r.clean ? cleanText(r.clean) : '' });
   }
   if (p === '/reset') { // { confirm: true, scope: 'switches' | 'everything' }
@@ -113,11 +117,13 @@ export async function manageExtra(env, a, p, method, body, url) {
     const now = Date.now();
     const st = [
       env.DB.prepare('UPDATE guilds SET dms_off = 0, pings_off = 0, updated_at = ?2 WHERE id = ?1').bind(gid, now),
-      env.DB.prepare('UPDATE panels SET lock = 0, dm = 1, ping_all = 1, staff_role_id = NULL, all_emoji = NULL, dm_emoji = NULL, updated_at = ?2 WHERE guild_id = ?1').bind(gid, now),
-      env.DB.prepare('UPDATE subs SET channel_id = NULL, emoji = NULL, on_panel = 1, updated_at = ?2 WHERE guild_id = ?1').bind(gid, now),
+      // switches: only the switches (server DMs and pings; the picker's lock, DM me, ping All, staff role)
+      env.DB.prepare('UPDATE panels SET lock = 0, dm = 1, ping_all = 1, staff_role_id = NULL, updated_at = ?2 WHERE guild_id = ?1').bind(gid, now),
     ];
-    if (scope === 'everything') {
-      st.push(env.DB.prepare('UPDATE subs SET enabled = 0, role_id = NULL, updated_at = ?2 WHERE guild_id = ?1').bind(gid, now));
+    if (scope === 'everything') { // + every game off, its own channel, ping role, picker reaction and "on the picker";
+      // the update channel, the All games role and the picker's own reactions. Nothing is deleted in Discord.
+      st.push(env.DB.prepare('UPDATE subs SET enabled = 0, channel_id = NULL, role_id = NULL, emoji = NULL, on_panel = 1, updated_at = ?2 WHERE guild_id = ?1').bind(gid, now));
+      st.push(env.DB.prepare('UPDATE panels SET all_role_id = NULL, all_emoji = NULL, dm_emoji = NULL, updated_at = ?2 WHERE guild_id = ?1').bind(gid, now));
       st.push(env.DB.prepare('UPDATE guilds SET channel_id = NULL, updated_at = ?2 WHERE id = ?1').bind(gid, now));
     }
     await env.DB.batch(st);
@@ -148,13 +154,16 @@ async function memberServerList(env, uid, request) {
 }
 
 // one server, as the member sees it: asks Discord (the server and the member: 2 calls) → { error } | { ...view }
+// "PatchPing isn't there" and "you aren't a member" get the same answer: the page can't be used to find out which
+// servers PatchPing is in
+const NOT_THERE = () => bad("PatchPing isn't in that server, or you aren't a member there.", 404, { code: 'gone' });
 async function memberServer(env, uid, gid) {
   const g = await getGuild(env, gid);
-  if (!g || g.removed_at) return { error: bad("PatchPing isn't in that server.", 404, { code: 'gone' }) };
+  if (!g || g.removed_at) return { error: NOT_THERE() };
   const dc = makeDiscord(env);
   const [gs, mm] = await Promise.all([dc('GET', `/guilds/${gid}`), dc('GET', `/guilds/${gid}/members/${uid}`)]);
-  if (!gs.ok) return { error: bad("PatchPing isn't in that server.", 404, { code: 'gone' }) };
-  if (!mm.ok) return { error: mm.status === 404 ? bad("You aren't a member of that server.", 403, { code: 'member' }) : bad(`Discord couldn't be reached (${explain(mm)}). Try again in a moment.`, 502) };
+  if (!gs.ok || mm.status === 404 || mm.status === 403) return { error: NOT_THERE() };
+  if (!mm.ok) return { error: bad(`Discord couldn't be reached (${explain(mm)}). Try again in a moment.`, 502) };
   const list = await serverGames(env, gid);
   const cfg = await panelConfig(env, gid, list);
   const row = await getPicks(env, gid, uid);
@@ -185,8 +194,15 @@ export async function meExtra(env, a, p, method, body, url, request) {
   if (method === 'GET' && p === '/server') {
     const gid = String(url.searchParams.get('g') || '');
     if (!isId(gid)) return bad('Pick a server.');
+    // each person and server: Discord is asked at most once every SERVER_GAP; in between, the last answer (this Worker
+    // instance's copy, also refreshed by their own changes below) or "one moment"
+    const k = `${uid}:${gid}`, hit = seen.get(k);
+    if (hit && Date.now() - hit.at < SERVER_GAP) return json({ server: hit.view });
+    if (!(await cooldown(env, 'meserver:' + k, SERVER_GAP))) return bad('One moment, please: try again in a few seconds.', 429);
     const s = await memberServer(env, uid, gid);
-    return s.error || json({ server: s.view });
+    if (s.error) return s.error;
+    remember(k, s.view);
+    return json({ server: s.view });
   }
   if (method !== 'POST') return null;
   if (p === '/unmute') { // { id }: a game they muted with the button under an update DM comes back to their DMs
@@ -204,7 +220,7 @@ export async function meExtra(env, a, p, method, body, url, request) {
   const { cfg } = s;
   if (!cfg.games.length && !cfg.allRole) return bad("This server hasn't set up game roles yet, so there's nothing to pick here. Ask an admin (they post the game picker).", 409);
   const io = makeIo(env, makeDiscord(env));
-  const again = async (extra = {}) => { const v = await memberServer(env, uid, gid); return json({ ok: true, ...extra, server: v.view || null }); };
+  const again = async (extra = {}) => { const v = await memberServer(env, uid, gid); if (v.view) remember(`${uid}:${gid}`, v.view); return json({ ok: true, ...extra, server: v.view || null }); };
 
   if (p === '/picks') { // (= the /mysettings menu, the picker's reactions): one role change, healed if Discord says wait
     if (s.view.locked) return bad("Your picks are locked by the server's staff. Ask a moderator to change them. (Ping me here and DMs still work.)", 403, { code: 'locked' });

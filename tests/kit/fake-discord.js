@@ -42,7 +42,7 @@ export function fakeDiscord() {
     positionCalls: [], pinCalls: [], // 06/12: the channels' order, pins
     clock: () => Date.now(),
     gone: new Set(), refuse: new Map(), kicked: new Set(), closedDms: new Set(), limits: [], down: false,
-    left: [], refuseLeave: false, deleted: [], // deleted: every DELETE of a channel or role (08/12)
+    left: [], refuseLeave: false, deleted: [], failList: new Set(), // deleted: every DELETE of a channel or role (08/12); failList: GET channels/roles answers 500
     // round 2: the servers PatchPing was asked to leave; true = Discord fails the leave
   };
   const channelGuild = (id) => Object.values(s.guilds).find((g) => g.channels.some((c) => c.id === id))?.id || null;
@@ -61,6 +61,8 @@ export function fakeDiscord() {
   };
   // a 429 the test asked for (s.limits: { kind, retry_after (s), reset? (s: x-ratelimit-reset-after, remaining 0) })
   const limited = (kind) => {
+    // s.flip429 = kind: every other call of that kind answers 429 (a short retry_after)
+    if (s.flip429 === kind && (s.flipN = (s.flipN || 0) + 1) % 2 === 1) return res(429, { message: 'You are being rate limited.', retry_after: 0.005, global: false });
     const i = s.limits.findIndex((x) => x.kind === kind);
     if (i < 0) return null;
     const l = s.limits.splice(i, 1)[0];
@@ -254,6 +256,7 @@ export function fakeDiscord() {
     }
     if ((m = path.match(/^\/guilds\/(\d+)\/(channels|roles)$/)) && method === 'GET') {
       if (s.kicked.has(m[1]) || !s.guilds[m[1]]) return res(403, { message: 'Missing Access', code: 50001 });
+      if (s.failList.has(m[2])) return res(500, { message: 'Internal Server Error', code: 0 }); // 'channels' | 'roles'
       return res(200, s.guilds[m[1]][m[2]].filter((c) => !s.gone.has(c.id)));
     }
     if ((m = path.match(/^\/webhooks\/(\d+)\/([^/]+)\/messages\/@original$/)) && method === 'PATCH') {

@@ -808,7 +808,7 @@ async function leaveButton(env, i, ctx) {
   defer(ctx, env, i, async (dc) => {
     const r = await leaveServer(env, dc, gid, { by: uid });
     const done = r.clean ? cleanText(r.clean) : '';
-    if (!r.ok) return { content: clip(`❌ PatchPing couldn't leave this server: ${r.error}. ${done ? done + ' ' : 'Nothing changed. '}Try again, or remove it in **Server Settings → Integrations**.`, 1900) };
+    if (!r.ok) return { content: clip(`❌ PatchPing couldn't leave this server: ${r.error}. ${done ? done + ' ' : 'Nothing changed. '}${r.more ? 'Press **Leave this server** again (or run `/updates leave`).' : 'Try again, or remove it in **Server Settings → Integrations**.'}`, 1900) };
     return { content: clip(`👋 **PatchPing left this server.** ${done ? safe(done) + '\n' : ''}Its settings are kept ${KEEP_DAYS} days (until <t:${Math.floor(r.until / 1000)}:D>): add it back before then and they come back (\`/updates setup\` and \`/updates panel\` make new channels and roles).`, 1900) };
   });
   return { type: 6 };

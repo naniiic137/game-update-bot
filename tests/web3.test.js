@@ -113,8 +113,9 @@ describe('staff: test DM, re-send in one channel, leave, reset', () => {
     assert.deepEqual(d.server, { dms: true, pings: true });
     assert.equal(d.picker.lock, false); assert.equal(d.picker.pingAll, true);
     const cs2 = d.games.find((g) => g.id === 'cs2');
-    assert.equal(cs2.channel, null); assert.equal(cs2.enabled, true); assert.ok(cs2.role, 'ping roles kept');
+    assert.equal(cs2.channel, CH2, 'only the switches: a game\'s own channel stays'); assert.equal(cs2.enabled, true); assert.ok(cs2.role, 'ping roles kept');
     assert.equal(d.channel, CH1);
+    assert.ok(d.picker.allRole, 'the All games role stays');
     assert.equal((await post(w, staff, '/api/manage/reset', { confirm: true, scope: 'everything' })).status, 429, 'one every 10 s');
     noWait(w, 'danger:');
     const notStaff = await makeLink(w.env.LINK_SECRET, { kind: 'g', id: G, by: MEMBER });
@@ -123,6 +124,8 @@ describe('staff: test DM, re-send in one channel, leave, reset', () => {
     assert.equal(r.status, 200);
     d = (await w.api('/api/manage', { token: staff })).json;
     assert.equal(d.games.filter((g) => g.enabled).length, 0); assert.equal(d.channel, null);
+    assert.equal(d.games.find((g) => g.id === 'cs2').channel, null); assert.equal(d.games.find((g) => g.id === 'cs2').role, null);
+    assert.equal(d.picker.allRole, null, 'everything: the All games role is cleared too (the role itself stays in Discord)');
   });
   test('another site\'s Origin is refused on every POST; this site\'s is fine', async () => {
     const { w, staff, me } = await pickerServer();
@@ -150,9 +153,15 @@ describe('members: their own picks, Ping me here, DM me, unmute', () => {
     assert.ok(r.json.server.all, 'the All games role is offered');
     w.db.db.prepare('INSERT INTO guilds (id, created_at, updated_at) VALUES (?, 1, 1)').run(G2); // PatchPing is in the second server too
     r = await w.api(`/api/me/server?g=${G2}`, { token: me });
-    assert.equal(r.status, 403, 'PLAYER is not in the second server');
-    assert.equal((await w.api('/api/me/server?g=100000000000000077', { token: me })).status, 404);
+    const nobot = await w.api('/api/me/server?g=100000000000000077', { token: me });
+    assert.deepEqual([r.status, nobot.status], [404, 404], 'PLAYER is not in the second server / PatchPing is not in that one');
+    assert.deepEqual(r.json, nobot.json, 'the same answer: the page can\'t tell which servers PatchPing is in');
     assert.equal((await w.api('/api/me/server?g=abc', { token: me })).status, 400);
+    // asked again within 5 s: the last answer, Discord isn't asked again; another server not seen yet: "one moment"
+    const calls = w.discord.calls.length;
+    r = await w.api(`/api/me/server?g=${G}`, { token: me });
+    assert.equal(r.status, 200); assert.equal(w.discord.calls.length, calls, 'from the last answer');
+    assert.equal((await w.api(`/api/me/server?g=${G2}`, { token: me })).status, 429);
   });
   test('picks: their roles follow in ONE call; every game = All games; the lock refuses (staff are not locked); a wait between changes', async () => {
     const { w, me } = await pickerServer();

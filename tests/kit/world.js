@@ -4,6 +4,7 @@ import worker from '../../src/worker.js';
 import { runCron } from '../../src/checker.js';
 import { makeLink } from '../../src/links.js';
 import { forgetMeta } from '../../src/api.js';
+import { forgetMemberCache } from '../../src/api-web.js';
 import { FakeD1 } from './fake-d1.js';
 import { fakeDiscord, APP, G, OWNER, CH1 } from './fake-discord.js';
 import { fakeNet } from './fake-net.js';
@@ -29,7 +30,7 @@ export async function world({ assets = null, signIn = false } = {}) {
     }
     return net.handle(u, init);
   };
-  forgetMeta();
+  forgetMeta(); forgetMemberCache();
   const env = { DB: db, DISCORD_TOKEN: 'pretend-token', DISCORD_PUBLIC_KEY: publicKey, APP_ID: APP, LINK_SECRET: 'pretend-link-secret-for-tests-only-0123456789', SITE_URL: SITE, ...(assets ? { ASSETS: assets } : {}), ...(signIn ? { DISCORD_CLIENT_SECRET: 'pretend-client-secret' } : {}) };
   // the gateway listener (one Durable Object): a real Gateway with pretend storage and no socket until a test opens one
   const storage = { data: new Map(), alarm: null, async get(k) { return structuredClone(this.data.get(k)); }, async put(k, v) { this.data.set(k, structuredClone(v)); }, async setAlarm(t) { this.alarm = t; }, async deleteAlarm() { this.alarm = null; }, async getAlarm() { return this.alarm; } };

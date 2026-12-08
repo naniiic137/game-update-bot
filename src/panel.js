@@ -629,7 +629,11 @@ export function channelOverwrites(gid, botId, perms = null) {
   ];
 }
 // 08/12: what PatchPing made itself, so leaving deletes exactly that (migrations/0010_made_items.sql, src/cleanup.js)
-export const recordMade = (env, gid, kind, id, name, now = Date.now()) => env.DB.prepare('INSERT OR IGNORE INTO made_items (guild_id, item_id, kind, name, created_at) VALUES (?1, ?2, ?3, ?4, ?5)').bind(gid, String(id), kind, name ? clip(String(name), 100) : null, now).run();
+// (never fails the making itself: without the table, e.g. code deployed before migration 0010, it is logged and skipped)
+export async function recordMade(env, gid, kind, id, name, now = Date.now()) {
+  try { await env.DB.prepare('INSERT OR IGNORE INTO made_items (guild_id, item_id, kind, name, created_at) VALUES (?1, ?2, ?3, ?4, ?5)').bind(gid, String(id), kind, name ? clip(String(name), 100) : null, now).run(); }
+  catch (e) { console.error('made_items: not recorded (apply migration 0010)', kind, id, e?.message || e); }
+}
 export const CHANNEL_TOPIC = 'Game updates from PatchPing. React on the game picker to get pinged for the games you play.';
 const refused = (r, perm) => (r.code === MISSING_PERMS || r.status === 403 ? { ok: false, missing: [perm], error: explain(r) } : { ok: false, error: explain(r) });
 

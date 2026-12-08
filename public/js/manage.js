@@ -461,12 +461,13 @@ function dangerSec() {
     });
     return [b, box];
   };
-  const [r1, b1] = reset('switches', 'Reset the switches', 'Server switches back on, the game picker\'s switches back to default (lock off, DM me on, ping All on, no staff role, default reactions), every game back to the update channel. Your games, ping roles, the update channel and members\' picks stay.');
-  const [r2, b2] = reset('everything', 'Reset everything', 'All of the above, and every game off, every ping role and the update channel cleared. Members\' picks are kept, and nothing is deleted in Discord.');
+  const [r1, b1] = reset('switches', 'Reset the switches', 'Only the switches: DMs from this server and pings in this server back on; the game picker\'s lock off, DM me on, ping All on, no staff role. Everything else stays (games, channels, ping roles, reactions, members\' picks).');
+  const [r2, b2] = reset('everything', 'Reset everything', 'The switches, and: every game off; each game\'s own channel, ping role and picker reaction cleared (hidden games show on the picker again); the update channel, the All games role and the picker\'s All / DM me reactions cleared. Members\' picks are kept, and nothing is deleted in Discord (roles and channels stay there).');
   zone.append(
     h('div.panel.danger', {}, h('div.panel-body', {}, h('h3', {}, 'Leave server'), h('p.hint', {}, H('Leave server', 'PatchPing leaves the server after a confirm.')), h('p.hint', {}, 'You will see exactly what it deletes before anything happens.'), leave, leaveBox)),
     h('div.panel.danger', {}, h('div.panel-body', {}, h('h3', {}, 'Reset settings'), h('p.hint', {}, 'Back to how a new server starts. Asks first.'), h('div.btn-row', {}, r1, r2), b1, b2)));
-  return [secHead('Danger zone', 'Asks Discord again that you still manage this server before anything happens.'), zone];
+  return [secHead('Danger zone', 'Asks Discord again that the person this page\'s link was made for still manages this server before anything happens.'),
+    h('div.notice.warn', {}, 'Anyone who has this page\'s link can use these buttons until it runs out (30 minutes after /updates web). Don\'t share it; /updates web revoke:True cancels every link for this server.'), zone];
 }
 
 function render() {

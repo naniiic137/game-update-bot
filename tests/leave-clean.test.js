@@ -115,6 +115,63 @@ describe('/updates leave: the confirm lists it, the press deletes it, then leave
   });
 });
 
+describe('Discord\'s limits: never more than 50 requests in one go; what is deleted is always forgotten', () => {
+  test('30 roles and a 429 on every other call: each Leave stays under 50 requests, stops with "press Leave again" (not left yet), the next one carries on, the last one leaves', async () => {
+    const w = await setUp();
+    const t = await w.link('g', G);
+    for (let n = 0; n < 30; n++) {
+      const id = String(650000000000000000n + BigInt(n));
+      w.discord.guilds[G].roles.push({ id, name: `Extra ${n} updates`, position: 1, mentionable: true, permissions: '0' });
+      w.db.db.prepare("INSERT INTO made_items (guild_id, item_id, kind, name, created_at) VALUES (?, ?, 'role', ?, 1)").run(G, id, `Extra ${n} updates`);
+    }
+    const total = () => w.rows('SELECT COUNT(*) AS n FROM made_items WHERE guild_id = ?', G)[0].n;
+    assert.equal(total(), 34);
+    let rounds = 0, r;
+    w.discord.flip429 = 'delete'; // every other delete call answers 429
+    do {
+      w.db.db.exec("DELETE FROM cooldowns WHERE k LIKE 'danger:%'");
+      const before = w.discord.calls.length, left = total();
+      r = await w.api('/api/manage/leave', { token: t, method: 'POST', body: { confirm: true } });
+      const used = w.discord.calls.length - before;
+      assert.ok(used <= 50, `round ${rounds + 1}: ${used} requests`);
+      assert.ok(total() < left, 'every round deletes some, and the database forgets them');
+      if (r.status === 409) { assert.equal(r.json.code, 'more'); assert.match(r.json.error, /press Leave again/i); assert.deepEqual(w.discord.left, [], 'not left while things remain'); }
+    } while (r.status === 409 && ++rounds < 6);
+    assert.equal(r.status, 200, r.text);
+    assert.ok(rounds >= 1, 'it took more than one go');
+    assert.deepEqual(w.discord.left, [G]);
+    assert.equal(total(), 0);
+    assert.ok(!roleNames(w).some((n) => /^Extra /.test(n)));
+  });
+  test('a throw half way (the database fails during the clean-up): what was deleted is still forgotten', async () => {
+    const w = await setUp();
+    const real = w.env.DB.prepare.bind(w.env.DB);
+    let broke = false;
+    w.env.DB.prepare = (sql) => { if (/UNION SELECT all_role_id/.test(sql)) { broke = true; throw new Error('D1 is down'); } return real(sql); };
+    await assert.rejects(cleanUp(w.env, makeDiscord(w.env), G), /D1 is down/);
+    w.env.DB.prepare = real;
+    assert.ok(broke);
+    assert.equal(w.rows('SELECT COUNT(*) AS n FROM made_items WHERE guild_id = ?', G)[0].n, 0, 'deleted in Discord = forgotten here');
+  });
+  test('the channel list can\'t be read: no channel is deleted blind, they are named as left behind', async () => {
+    const w = await setUp();
+    w.discord.failList.add('channels');
+    const c = await cleanUp(w.env, makeDiscord(w.env), G, { nap: async () => {} });
+    assert.equal(c.deleted.channels.length, 0);
+    assert.ok(!w.discord.deleted.some((d) => d.kind === 'channel'));
+    assert.match(c.left.find((x) => x.kind === 'channel').why, /couldn't read the server's channels/);
+    assert.equal(c.deleted.roles.length, 3, 'the roles still go');
+  });
+  test('code deployed before migration 0010: making a channel still works (not recorded, logged)', async () => {
+    const w = await world();
+    w.db.db.exec('DROP TABLE made_items');
+    const errors = []; const was = console.error; console.error = (...a) => errors.push(a.join(' '));
+    try { await w.cmd('setup', [opt('create', true, 5)]); } finally { console.error = was; }
+    assert.ok(w.rows('SELECT made_channel_id FROM panels WHERE guild_id = ?', G)[0].made_channel_id, 'the channel was made');
+    assert.ok(errors.some((e) => /apply migration 0010/.test(e)));
+  });
+});
+
 describe('the website shows the same list before leaving', () => {
   test('dashboard: { preview: true } lists it and changes nothing; the leave answer says what was deleted', async () => {
     const w = await setUp();

@@ -181,7 +181,7 @@ export async function handleSession(request, env, url, p, method, body) {
     if (!live.ok && live.why === 'bot') return json({ error: "PatchPing isn't in that server.", code: 'gone' }, 409);
     if (!live.ok) return json({ error: "Discord says you can't manage that server (Manage Server or Administrator is needed)." }, 403);
     const r = await leaveServer(env, makeDiscord(env), gid, { by: s.user_id });
-    if (!r.ok) return json({ error: `PatchPing couldn't leave: ${r.error}. ${r.clean ? cleanText(r.clean) || 'Nothing changed.' : 'Nothing changed.'}`, clean: r.clean || null }, 502);
+    if (!r.ok) return json({ error: `PatchPing couldn't leave: ${r.error}. ${r.clean ? cleanText(r.clean) || 'Nothing changed.' : 'Nothing changed.'}`, clean: r.clean || null, ...(r.more ? { code: 'more' } : {}) }, r.more ? 409 : 502);
     return json({ ok: true, until: r.until, days: KEEP_DAYS, clean: r.clean || null, text: r.clean ? cleanText(r.clean) : '' });
   }
   if (p === '/api/session/open') {

@@ -68,10 +68,14 @@ export const leaveConfirm = (gid, plan = { channels: [], roles: [], picker: null
 
 // PatchPing deletes what it made there (src/cleanup.js; whatever it can't delete stays and is named), leaves the
 // server, then its rows are marked (kept KEEP_DAYS days). dc = a Discord caller. clean: false = leave only.
-// → { ok: true, until, clean } | { ok: false, error, clean }
+// More to delete than one go allows (Discord's request limit): it stays in the server and says so, and the next Leave
+// continues where this one stopped (more: true).
+// → { ok: true, until, clean } | { ok: false, error, clean, more? }
+export const MORE_TEXT = "there is more to delete than Discord allows in one go, so PatchPing hasn't left yet. Press Leave again: it carries on where it stopped";
 export async function leaveServer(env, dc, gid, { by = null, now = Date.now(), clean = true, nap } = {}) {
   let c = null;
   if (clean) { try { c = await cleanUp(env, dc, gid, nap ? { nap } : {}); } catch (e) { console.error('clean-up before leaving', e?.message || e); } }
+  if (c?.more) return { ok: false, more: true, error: MORE_TEXT, clean: c };
   const r = await dc('DELETE', `/users/@me/guilds/${gid}`);
   const gone = r.status === 404 || r.code === UNKNOWN_GUILD; // not in it any more: the same as leaving
   if (!r.ok && !gone) return { ok: false, error: explain(r), clean: c };
