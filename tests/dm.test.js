@@ -325,6 +325,18 @@ describe('findable', () => {
   });
 });
 
+test('the personal page shows "DMs are off" and turns them back on (or off)', async () => {
+  const w = await world();
+  await press(w, STOP_ID);
+  const t = await w.link('u', MEMBER);
+  assert.equal((await w.api('/api/me', { token: t })).json.dmsOff, true);
+  assert.equal((await w.api('/api/me/dms', { token: t, method: 'POST', body: { on: 'yes' } })).status, 400);
+  assert.equal((await w.api('/api/me/dms', { token: t, method: 'POST', body: { on: true } })).json.dmsOff, false);
+  assert.equal((await w.api('/api/me', { token: t })).json.dmsOff, false);
+  await w.api('/api/me/dms', { token: t, method: 'POST', body: { on: false } });
+  assert.equal(w.rows('SELECT off FROM dm_prefs WHERE user_id = ?', MEMBER)[0].off, 1);
+});
+
 describe('migration 0007 is additive', () => {
   test('applied on top of 0001-0006 with data in it: nothing changes, no prefs row = DMs on', async () => {
     const dir = new URL('../migrations/', import.meta.url);

@@ -34,7 +34,11 @@ function render() {
     h('div', { style: 'flex:0 1 auto;display:grid;gap:8px;justify-items:start' }, testBtn, expiryPill(data.expires, AGAIN)));
 
   notice = null;
-  if (data.blocked) {
+  if (data.dmsOff) { // 08/12: they pressed "Stop these DMs"
+    const on = h('button.btn.btn-ghost.btn-small', { type: 'button' }, 'Turn DMs back on');
+    on.addEventListener('click', async () => { try { await call('/dms', { method: 'POST', body: { on: true } }); notice.remove(); toast('DMs are on again'); } catch (e) { toast(e.message, true); } });
+    notice = h('div.notice.bad', {}, h('span', { style: 'flex:1 1 260px' }, 'Your DMs from PatchPing are off (you pressed Stop these DMs): nothing is sent to you, from any server. Your games below are kept.'), on);
+  } else if (data.blocked) {
     const again = h('button.btn.btn-ghost.btn-small', { type: 'button' }, 'Try DMs again');
     again.addEventListener('click', async () => { try { await call('/unblock', { method: 'POST', body: {} }); notice.remove(); toast('DMs are on again'); } catch (e) { toast(e.message, true); } });
     notice = h('div.notice.bad', {}, h('span', { style: 'flex:1 1 260px' }, 'Discord refused our last DM, so your DMs are paused. Open your DMs to PatchPing (share a server with it, or add it to your apps), press Test my DMs, then:'), again);
