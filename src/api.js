@@ -17,6 +17,9 @@ import { TEST_GAP, postTest, sendTestDm, sourceFor } from './interactions.js';
 import { authOn, handleSession } from './auth.js';
 import { picker } from './api-picker.js';
 import { LATEST, planServer, resend } from './latest.js';
+import { dmsOff, setDmsOff } from './dm.js';
+
+const OFF_WEB = 'Your DMs from PatchPing are off (you pressed Stop these DMs). Turn them back on above (or with /mysettings in Discord), then try again.';
 
 const META_TTL = 60000, meta = new Map(); // a server's channels and roles, kept a minute per Worker instance
 
@@ -205,7 +208,7 @@ async function me(env, a, p, method, body, url) {
     if (r.ok) { name = r.data?.global_name || r.data?.username || null; if (/^(a_)?[0-9a-f]{32}$/.test(r.data?.avatar || '')) avatar = `/api/img/user/${uid}/${r.data.avatar}`; }
     const games = await userGames(env, uid);
     const last = await lastByGame(env, games.filter((g) => g.enabled).map((g) => g.id));
-    return json({ user: { id: uid, name, avatar }, blocked: !!a.user?.blocked_at, games: games.map((g) => ({ ...g, last: last[g.id] || null })), updates: await recentUpdates(env, { user: uid }, 12), failures: await failuresOf(env, { user: uid }, 5), expires: a.link.exp });
+    return json({ user: { id: uid, name, avatar }, blocked: !!a.user?.blocked_at, dmsOff: await dmsOff(env, uid), games: games.map((g) => ({ ...g, last: last[g.id] || null })), updates: await recentUpdates(env, { user: uid }, 12), failures: await failuresOf(env, { user: uid }, 5), expires: a.link.exp });
   }
   if (method !== 'POST') return json({ error: 'Not found.' }, 404);
   if (p === '/game') {
@@ -216,10 +219,13 @@ async function me(env, a, p, method, body, url) {
     return json({ ok: true, game: { id: gm.id, enabled: !!body.enabled } });
   }
   if (p === '/unblock') { await ensureDmUser(env, uid); return json({ ok: true }); }
+  if (p === '/dms') { if (typeof body.on !== 'boolean') return json({ error: 'on: true or false' }, 400); await setDmsOff(env, uid, !body.on); return json({ ok: true, dmsOff: !body.on }); } // 08/12: Stop these DMs / Turn DMs back on
   if (p === '/test') { // "Test my DMs": a test DM to this person, now
+    if (await dmsOff(env, uid)) return json({ error: OFF_WEB, off: true }, 409); // before the cooldown: nothing is used up
     if (!(await cooldown(env, 'dmtest:' + uid, TEST_GAP))) return json({ error: 'One test DM every 30 seconds, please.' }, 429);
     const gm = body.id ? (await userGames(env, uid)).find((g) => g.id === body.id) : null;
     const r = await sendTestDm(env, makeDiscord(env), uid, gm ? await sourceFor(env, gm.id) : null, siteOf(env, url.origin));
+    if (r.off) return json({ error: OFF_WEB, off: true }, 409);
     return r.ok ? json({ ok: true }) : json({ error: r.error, closed: !!r.closed }, 502);
   }
   return json({ error: 'Not found.' }, 404);

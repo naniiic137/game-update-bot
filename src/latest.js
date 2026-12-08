@@ -18,6 +18,7 @@ import { buildEmbed, titleOf } from './embeds.js';
 import { patient, explain, CANNOT_DM } from './discord.js';
 import { serverGames, userGames, getGuild, ensureCatalogSource } from './store.js';
 import { BY_ID } from './catalog.js';
+import { sendDm, dmsOff, OFF_TEXT } from './dm.js';
 import { clip, parse, safe, httpUrl, sleep, DAY } from './util.js';
 
 export const LATEST = { gap: 60000, reads: 20, calls: 44, wallMs: 20000, tries: 4, nap: sleep };
@@ -128,8 +129,10 @@ export async function planDm(env, uid, { game = null } = {}) {
 // failed: [{ name, channel, error }], later, dmError }
 export async function resend(env, dc, items, { dm = null, site = '', now = Date.now(), net = makeNet({ timeout: 5000 }) } = {}) {
   const t0 = Date.now();
-  const out = { sent: [], none: [], unread: [], noChannel: [], failed: [], later: [], dmError: null };
+  const out = { sent: [], none: [], unread: [], noChannel: [], failed: [], later: [], dmError: null, dmOff: false };
   if (!items.length) return out;
+  const off = dm ? await dmsOff(env, dm) : false; // 08/12: "Stop these DMs" wins, even over a request
+  if (off) { out.dmOff = true; return out; }
   // the sources (a catalogue game without its row yet gets it)
   const ids = items.map((x) => x.id);
   let rows = (await env.DB.prepare(`SELECT * FROM sources WHERE id IN (${ids.map((_, n) => '?' + (n + 1)).join(', ')})`).bind(...ids).all()).results || [];
@@ -160,19 +163,12 @@ export async function resend(env, dc, items, { dm = null, site = '', now = Date.
   // 2. post them, one by one, waiting out Discord's rate limits (within the time and subrequest budgets)
   const budget = { left: LATEST.wallMs }, dead = new Map(), readyAt = new Map();
   const spent = () => net.used + dc.calls >= LATEST.calls || Date.now() - t0 > LATEST.wallMs;
-  let dmChannel = null;
-  if (dm) {
-    const todo = items.filter((it) => found.get(it.id)?.post);
-    if (todo.length) {
-      const r = await patient(dc, 'POST', '/users/@me/channels', { recipient_id: dm }, { nap: LATEST.nap, budget, tries: LATEST.tries });
-      if (!r.ok || !r.data?.id) { out.dmError = r; return out; }
-      dmChannel = r.data.id;
-    }
-  }
+  let dmChannel = null; // their DM channel, opened by the first DM (src/dm.js)
+  const call = (method, path, body) => patient(dc, method, path, body, { nap: LATEST.nap, budget, tries: LATEST.tries });
   for (const it of items) {
     const f = found.get(it.id);
     if (!f || f === 'later') continue;
-    const channel = dm ? dmChannel : it.target;
+    const channel = dm ? 'dm' : it.target; // (in DMs: one key for their DM channel in the maps below)
     if (!channel) { out.noChannel.push(it.name); continue; }
     if (dead.has(channel)) { out.failed.push({ name: it.name, channel, error: dead.get(channel) }); continue; }
     if (spent()) { out.later.push(it.name); continue; }
@@ -182,9 +178,15 @@ export async function resend(env, dc, items, { dm = null, site = '', now = Date.
     const roles = dm ? [] : it.roles || [];
     const embed = resentEmbed(f.post, f.at, { dm: !!dm });
     const body = roles.length ? { content: roles.map((r) => `<@&${r}>`).join(' '), embeds: [embed], allowed_mentions: { roles } } : { embeds: [embed], allowed_mentions: { parse: [] } };
-    const r = await patient(dc, 'POST', `/channels/${channel}/messages`, body, { nap: LATEST.nap, budget, tries: LATEST.tries });
+    let r;
+    if (dm) {
+      const s = await sendDm(env, dc, dm, body, { channel: dmChannel, game: { id: it.id, name: it.name }, off, call });
+      if (s.off) { out.dmOff = true; return out; }
+      if (s.stage === 'open') { out.dmError = s.res; return out; }
+      dmChannel = s.channel; r = s.res;
+    } else r = await call('POST', `/channels/${channel}/messages`, body);
     if (r.ok) {
-      out.sent.push({ id: it.id, name: it.name, channel, at: f.at, how: f.post.how, pinged: roles });
+      out.sent.push({ id: it.id, name: it.name, channel: dm ? dmChannel : channel, at: f.at, how: f.post.how, pinged: roles });
       if (r.remaining === 0 && r.resetAfter) readyAt.set(channel, Date.now() + Math.min(r.resetAfter, 5000));
       continue;
     }
@@ -201,6 +203,7 @@ export async function resend(env, dc, items, { dm = null, site = '', now = Date.
 const names = (list) => clip(list.map((n) => safe(n)).join(', '), 400);
 export function summaryText(res, { dm = false, ping = false, where = 'channels' } = {}) {
   const lines = [];
+  if (res.dmOff) return OFF_TEXT;
   if (res.dmError) return res.dmError.code === CANNOT_DM || res.dmError.status === 403
     ? '❌ Discord refused the DM: your DMs are closed to PatchPing. Allow direct messages from a server you share with it, then try again.'
     : `❌ Your DMs couldn't be reached: ${explain(res.dmError)}. Try again in a minute.`;

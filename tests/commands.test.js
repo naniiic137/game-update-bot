@@ -14,11 +14,17 @@ describe('the command definition', () => {
   test('one /updates command with its thirteen subcommands, usable in servers and DMs; /games for everyone', () => {
     assert.equal(COMMAND.name, 'updates');
     assert.deepEqual(COMMAND.options.map((o) => o.name), ['setup', 'games', 'add', 'channel', 'ping', 'test', 'latest', 'panel', 'picks', 'list', 'web', 'dm', 'help']);
-    assert.deepEqual(COMMANDS.map((c) => c.name), ['updates', 'games']);
-    const games = COMMANDS[1];
-    assert.equal(games.default_member_permissions, undefined, '/games: every member sees it');
-    assert.deepEqual(games.contexts, [0, 1, 2]);
-    assert.ok(games.description.length <= 100);
+    assert.deepEqual(COMMANDS.map((c) => c.name), ['updates', 'games', 'mysettings']);
+    for (const c of COMMANDS.slice(1)) { // /games and (08/12) /mysettings: every member sees them, anywhere
+      assert.equal(c.default_member_permissions, undefined, `/${c.name}: every member sees it`);
+      assert.deepEqual(c.contexts, [0, 1, 2]);
+      assert.deepEqual(c.integration_types, [0, 1]);
+      assert.ok(c.description.length <= 100);
+    }
+    assert.equal(COMMANDS[1].options, undefined, '/games: no options');
+    const dms = COMMANDS[2].options; // /mysettings dms:on|off (optional)
+    assert.deepEqual(dms.map((o) => [o.name, o.type, !!o.required, o.choices.map((c) => c.value)]), [['dms', 3, false, ['on', 'off']]]);
+    assert.ok(dms[0].description.length <= 100);
     assert.deepEqual(COMMAND.options.find((s) => s.name === 'panel').options.map((o) => o.name), ['channel', 'lock', 'dm', 'ping_all', 'staff', 'repair', 'create']);
     assert.deepEqual(COMMAND.options.find((s) => s.name === 'setup').options.map((o) => o.name), ['channel', 'create', 'category']);
     assert.deepEqual(COMMAND.options.find((s) => s.name === 'ping').options.map((o) => o.name), ['game', 'role', 'make']);
@@ -80,7 +86,8 @@ describe('permissions and ephemeral answers', () => {
     const w = await world();
     await ownerServer(w);
     const before = snapshot(w), msgs = w.discord.messages.length;
-    for (const [cid, values] of [['g:cat:0', ['rust']], ['g:own:0', []], ['d:cat:0', ['cs2']], ['dmtest', undefined], ['zzz', []]]) {
+    // (08/12: a person's OWN DM games menu "d:..." and the test DM button are theirs in a server too: /mysettings)
+    for (const [cid, values] of [['g:cat:0', ['rust']], ['g:own:0', []], ['zzz', []]]) {
       const r = await w.post(w.payload({ type: 3, custom_id: cid, values, user: MEMBER, perms: NOTHING, message: { components: [] } }));
       assert.equal(r.json.type, 4, `${cid}: a new private answer, never an edit (type 7) of the admin's message`);
       assert.ok(isEphemeral(r));

@@ -19,6 +19,7 @@ import { DEFAULT_EMOJI, POOL, ALL_EMOJI, DM_EMOJI, emojiKey, keyOf, emojiShow, e
 import { PERMS, PERM_NAMES, reinviteUrl } from './site.js';
 import { explain, patient, PATIENCE, CANNOT_DM, MISSING_PERMS, UNKNOWN_MEMBER, UNKNOWN_ROLE } from './discord.js';
 import { ReactionQueue } from './rq.js';
+import { sendDm, dmsOff, mutedGames } from './dm.js';
 import { parse, clip, safe, sleep, MINUTE, HOUR } from './util.js';
 
 export const ALL = '*all';
@@ -113,11 +114,13 @@ export function panelEmbed(cfg) {
   const lines = cfg.games.map((x) => `${emojiShow(x.emoji)}  **${safe(x.short || x.name)}** · <@&${x.role}>`);
   const extra = [];
   if (cfg.allRole) extra.push(`${emojiShow(cfg.allEmoji)}  **All games** · <@&${cfg.allRole}> (every update)`);
-  if (cfg.dm) extra.push(`${emojiShow(cfg.dmEmoji)}  **DM me too**: also get the games you pick in your DMs (your DMs must be open to PatchPing)`);
+  if (cfg.dm) extra.push(`${emojiShow(cfg.dmEmoji)}  **DM me too**: also get the games you pick in your DMs (every DM has a **Stop these DMs** button). Reaction removed? Your DMs are off or closed: \`/mysettings\` turns them back on`);
   const how = cfg.lock ? `🔒 **You pick once.** Your picks are final ${LOCK_GRACE / MINUTE} minutes after your first reaction; to change them later, ask the staff.` : 'Remove a reaction to stop that game.';
+  // 08/12: where a member changes their own things (games, DMs on or off)
+  const mine = `⚙️ **Your settings** (your games, DMs on or off): type \`/mysettings\` anywhere, or press **Pick my games**.${cfg.lock ? ' Turning DMs on or off always works, even when picks are locked.' : ''}`;
   return {
     title: '🎮 Pick your games',
-    description: clip(['React to get pinged when a game you play gets an update, or press **Pick my games** below.', '', ...lines, ...(extra.length ? ['', ...extra] : []), '', how].join('\n'), 4000),
+    description: clip(['React to get pinged when a game you play gets an update, or press **Pick my games** below.', '', ...lines, ...(extra.length ? ['', ...extra] : []), '', how, mine].join('\n'), 4000),
     color: COLOR,
     footer: { text: cfg.allRole && cfg.games.length >= 2 ? 'PatchPing · picking every game puts you on All games' : 'PatchPing' },
   };
@@ -294,8 +297,9 @@ async function syncDm(io, cfg, uid, picks, row, on) {
   const add = want.filter((x) => !mine.has(x));
   if (add.length) {
     const already = new Set(((await io.env.DB.prepare('SELECT source_id FROM dm_subs WHERE user_id = ?1').bind(uid).all()).results || []).map((r) => r.source_id));
+    const muted = new Set(await mutedGames(io.env, uid)); // 08/12: "Mute <game>" on a DM: the picker doesn't bring it back
     for (const id of add) {
-      if (already.has(id)) continue; // they follow it themselves: not the picker's
+      if (already.has(id) || muted.has(id)) continue; // they follow it themselves: not the picker's
       if (BY_ID.has(id)) await ensureCatalogSource(io.env, id, io.now());
       st.push(io.env.DB.prepare('INSERT OR IGNORE INTO dm_subs (user_id, source_id, created_at) SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM sources WHERE id = ?2)').bind(uid, id, io.now()));
       keep.push(id);
@@ -306,14 +310,16 @@ async function syncDm(io, cfg, uid, picks, row, on) {
   return keep;
 }
 
-// "DM me": a short DM says it works (and checks the DMs are open)
+// "DM me": a short DM says it works (and checks the DMs are open). Through src/dm.js like every DM: it carries the
+// "Stop these DMs" / "Change my games" buttons, and nothing is sent to someone who turned PatchPing's DMs off.
+export const helloText = (cfg, names) => `📩 **PatchPing will DM you** the updates of the games you pick on the game picker (now: ${safe(names)}).\nDon't want DMs? Press **Stop these DMs** below (it works for every server), or remove the ${emojiShow(cfg.dmEmoji)} reaction. Change your games any time with \`/mysettings\`.`;
 async function dmHello(io, cfg, uid, picks) {
-  const ch = await io.dc('POST', '/users/@me/channels', { recipient_id: uid });
-  if (!ch.ok || !ch.data?.id) return { ok: false, closed: ch.code === CANNOT_DM || ch.status === 403, why: explain(ch) };
   const names = picks.has(ALL) ? 'every game on the picker' : cfg.games.filter((x) => picks.has(x.id)).map((x) => x.short || x.name).join(', ') || 'the games you pick next';
-  const r = await io.dc('POST', `/channels/${ch.data.id}/messages`, { content: `📩 **PatchPing will DM you** the updates of the games you pick on the game picker (now: ${safe(names)}). Remove the ${emojiShow(cfg.dmEmoji)} reaction to stop.`, allowed_mentions: { parse: [] } });
-  if (!r.ok) return { ok: false, closed: r.code === CANNOT_DM || r.status === 403, why: explain(r) };
-  await io.env.DB.prepare('INSERT INTO dm_users (user_id, dm_channel_id, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (user_id) DO UPDATE SET dm_channel_id = ?2, blocked_at = NULL').bind(uid, ch.data.id, io.now()).run();
+  const s = await sendDm(io.env, io.dc, uid, { content: helloText(cfg, names), allowed_mentions: { parse: [] } });
+  if (s.off) return { ok: false, off: true, why: 'they turned PatchPing DMs off' };
+  const r = s.res;
+  if (!s.ok) return { ok: false, closed: r.code === CANNOT_DM || r.status === 403, why: explain(r) };
+  await io.env.DB.prepare('INSERT INTO dm_users (user_id, dm_channel_id, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (user_id) DO UPDATE SET dm_channel_id = ?2, blocked_at = NULL').bind(uid, s.channel, io.now()).run();
   return { ok: true };
 }
 
@@ -373,6 +379,7 @@ export async function setDmFor(io, cfg, uid, on, { name = null } = {}) {
   const row = await getPicks(env, cfg.gid, uid);
   const picks = readPicks(row);
   if (on) {
+    if (await dmsOff(env, uid)) return { ok: false, off: true, why: 'they turned PatchPing DMs off' }; // "Stop these DMs" wins
     let ok = { ok: true };
     if (await cooldown(env, `pdm:${cfg.gid}:${uid}`, DM_GAP, now)) ok = await dmHello(io, cfg, uid, picks);
     else { const u = await env.DB.prepare('SELECT blocked_at, dm_channel_id FROM dm_users WHERE user_id = ?1').bind(uid).first(); if (!u?.dm_channel_id || u.blocked_at) ok = { ok: false, closed: true, why: 'DMs closed' }; }
@@ -658,7 +665,7 @@ export async function makeRoles(io, gid, { games = [], all = false, perms = null
 // react and press the button; never type or make threads), at the TOP of the update channel's category (or of the
 // server's channel list when it has none), so a new member sees it first and update posts never push it up.
 export const PICKER_CHANNEL = '🎮・pick-your-games';
-export const PICKER_TOPIC = 'Pick the games you want updates for: react below, press Pick my games, or type /games anywhere.';
+export const PICKER_TOPIC = 'Pick the games you want updates for: react below, press Pick my games, or type /mysettings anywhere (your games, DMs on or off).';
 const TEXTISH = new Set([0, 5, 15, 16]); // Discord lists text, announcement, forum and media channels above voice ones
 const byPosition = (a, b) => ((a.position ?? 0) - (b.position ?? 0)) || (BigInt(a.id) < BigInt(b.id) ? -1 : 1);
 // → { ok, channel, existed?, category, top, topError? } | { ok: false, missing?, error }

@@ -23,13 +23,18 @@ It runs on Cloudflare Workers + D1 + one Durable Object (the gateway listener, f
 - A server owner can change who sees it in **Server Settings → Integrations → PatchPing**. Even then, the bot itself checks Manage Server / Administrator on **every** command, select menu, button and autocomplete in a server, and answers anyone else (privately) that PatchPing is managed by the server's admins. A member pressing the menu of an admin's old message gets that answer; the message is never changed.
 - The website dashboard only opens with a link an admin got from `/updates web`, or after **Sign in with Discord** for a server where Discord says the person has Manage Server or Administrator right now (checked again each time a dashboard is opened).
 
-**Everyone, in a server: `/games`** (a separate command, visible to all members): their own picks, with the same roles and rules as the game picker's reactions. **The picker's staff role** (optional) may also use `/updates picks`, nothing else.
+**Everyone, anywhere: `/mysettings`** (and `/games`, the same thing; separate commands, visible to all members): their own picks, with the same roles and rules as the game picker's reactions, and their DMs on or off. **The picker's staff role** (optional) may also use `/updates picks`, nothing else.
+
+### For members: your games and your DMs
+
+- **`/mysettings`** (private, in a server or in your DMs with PatchPing; the picker's **Pick my games** button and `/games` open the same place). In a server: your games there (a menu to add or remove them: your roles follow, and your picker reactions that no longer match are removed), what **All games** means (one role pinged for every game), **DM me my games** for that server, **Stop all DMs / Turn DMs back on**, and **My DM games**. In DMs: your DM games and the same DMs switch. If the staff locked picks, the games menu is greyed out and says so; DMs on or off still works (it's your inbox).
+- **Every DM PatchPing sends** (game updates, the "DM me" hello, test DMs, `/updates latest` in DMs) ends with buttons: **Stop these DMs** (one tap: nothing more from PatchPing, from any server; your games are kept), **Change my games**, and on an update **Mute <game>** (just that game; a server's picker won't add it back). Each answer has an **Undo** / **Turn DMs back on** button. All DMs go through `src/dm.js`, which checks the switch first (`dm_prefs`, `dm_mutes`, migration 0007).
 
 **In DMs with PatchPing, everyone** can use `/games` (their DM games), `/updates dm` (their own DM updates and the personal page), `/updates test where:dm` (a test DM), `/updates latest` (the latest update of each of their DM games again, in their DMs) and `/updates help`. Members get the server's updates in its channels like everyone else.
 
 ## Commands
 
-Two commands: `/updates` (admins) and `/games` (everyone). Every answer is only visible to you.
+Three commands: `/updates` (admins), `/mysettings` and `/games` (everyone). Every answer is only visible to you.
 
 | Command | Who | What it does |
 |---|---|---|
@@ -49,6 +54,7 @@ Two commands: `/updates` (admins) and `/games` (everyone). Every answer is only 
 | `/updates dm [game]` | Anyone in DMs; admins in servers | Your own DM updates: toggle one game, or get menus, a private page and a **Send me a test DM** button. |
 | `/updates help` | Anyone in DMs; admins in servers | A short guide. |
 | `/games` | Everyone | In a server: your own picks (a menu with every game on the picker and All games, and a **DM me my games** button). The picker's **Pick my games** button opens the same menu. In DMs with PatchPing: your DM games (like `/updates dm`). |
+| `/mysettings [dms:on/off]` | Everyone | The same as `/games`, plus DMs from PatchPing on or off (every server), **My DM games** (with an **Unmute a game** menu for muted games) and, in a server without PatchPing, your DM settings. `dms:off` / `dms:on` turns every DM off or on as a command. See "For members" above. |
 
 ## The game picker
 
@@ -57,7 +63,7 @@ A message (in the update channel by default) listing the games the server follow
 **For new members** (06/12/2026): they shouldn't have to scroll past update posts to find it.
 
 - **Pick my games**: a button under the picker. Anyone who presses it gets the same private menu as `/games` (every game with its emoji, their picks already selected, All games, **DM me my games**), with the same rules (picking every game = All games, the lock, staff).
-- **Its own channel** (`/updates panel create:True`, or **Make a picker channel** on the dashboard): PatchPing makes **🎮・pick-your-games** (topic: "Pick the games you want updates for: react below, press Pick my games, or type /games anywhere."), read-only like the update channel PatchPing makes (members read, react and press the button, never type or make threads; PatchPing posts and manages messages), puts it at the **top** of the update channel's category (or at the top of the channel list when there is no category), moves the picker there and pins it. Run again, it keeps the same channel.
+- **Its own channel** (`/updates panel create:True`, or **Make a picker channel** on the dashboard): PatchPing makes **🎮・pick-your-games** (topic: "Pick the games you want updates for: react below, press Pick my games, or type /mysettings anywhere (your games, DMs on or off)."), read-only like the update channel PatchPing makes (members read, react and press the button, never type or make threads; PatchPing posts and manages messages), puts it at the **top** of the update channel's category (or at the top of the channel list when there is no category), moves the picker there and pins it. Run again, it keeps the same channel.
 - **Pinned**: wherever the picker is posted or updated, PatchPing pins it (once per picker message; `/updates panel` and the dashboard's **Update the picker** try again), so it's one click away under **Pins**. It needs **Pin Messages** (or **Manage Messages**) there; without it the pin is skipped and the answer and the dashboard say why.
 - **Shared channel**: when the picker sits in a channel that update posts also go to (the setup before 06/12), `/updates panel` and the dashboard say so, with **Move the picker to its own channel at the top**. Nothing moves until an admin asks.
 - **Update posts** in a server that has a picker end their footer with "Pick your games: /games".
@@ -124,8 +130,9 @@ Game names, logos, icons and artwork belong to their owners (Epic Games, Riot Ga
 src/
   worker.js        routes: /interactions, /api/*, the website, the cron
   verify.js        Discord's Ed25519 signature check
-  interactions.js  /updates and /games (every subcommand, menus, buttons, autocomplete; who may use what)
-  commands.js      the commands as registered with Discord (/updates: default_member_permissions = Manage Server; /games: everyone)
+  interactions.js  /updates, /games and /mysettings (every subcommand, menus, buttons, the DM buttons, autocomplete; who may use what)
+  commands.js      the commands as registered with Discord (/updates: default_member_permissions = Manage Server; /games, /mysettings: everyone)
+  dm.js            every DM goes through sendDm(): the "Stop these DMs" switch, mutes, the buttons under each DM
   gateway.js       the gateway listener (a Durable Object): the picker's reactions, the heal pass, the one-time repair
   panel.js         the game picker: its message, reactions → roles (one call, healed until they match), All games, the lock, DM me, repair, making channels and roles
   rq.js            the line for reaction calls (one per channel, 250 ms apart, 429s waited out)

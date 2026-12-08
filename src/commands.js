@@ -85,4 +85,16 @@ export const GAMES_COMMAND = {
   integration_types: [0, 1],
   contexts: [0, 1, 2],
 };
-export const COMMANDS = [COMMAND, GAMES_COMMAND];
+// 08/12 (the owner's to-do #110: "no clear way a normal member can change anything"): /mysettings, for everyone,
+// anywhere, always private. In a server: their games there (add or remove, the same roles and reactions as the game
+// picker), "DM me my games" for that server, and DMs from PatchPing on or off (every server). In DMs: their DM
+// games and DMs on or off. /games and the picker's "Pick my games" button open the same thing.
+export const MYSETTINGS_COMMAND = {
+  name: 'mysettings',
+  description: 'Your PatchPing settings: your games, and DMs on or off',
+  type: 1,
+  integration_types: [0, 1],
+  contexts: [0, 1, 2],
+  options: [{ type: 3, name: 'dms', description: 'All DMs from PatchPing, from every server: on or off (empty = just show)', choices: ON_OFF }],
+};
+export const COMMANDS = [COMMAND, GAMES_COMMAND, MYSETTINGS_COMMAND];

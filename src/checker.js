@@ -19,17 +19,19 @@ import { failureStmt, LIMITS } from './store.js';
 import { BY_ID } from './catalog.js';
 import { siteOf } from './site.js';
 import { postOf, recordStmt } from './latest.js';
+import { sendDm, dmGate } from './dm.js';
 import { parse, httpUrl, MINUTE, HOUR, DAY } from './util.js';
 
 export const RUN = {
   budget: 45, sourceBudget: 24, sourcesMax: 30, deliveriesMax: 80,
   perGuildRun: 5, perGuildHour: 20, perTargetRun: 3,
   tries: 5, maxAge: 24 * HOUR, every: LIMITS.every, maxBackoff: 2 * HOUR, reprimeAfter: 48 * HOUR, probeAfter: 3,
+  gateEvery: 5000, // 08/12: the DM switches are read again before a DM when the run is this old (src/dm.js dmGate)
 };
 
 const DUE = `SELECT s.* FROM sources s WHERE s.next_check <= ?1 AND (
   EXISTS (SELECT 1 FROM subs x JOIN guilds g ON g.id = x.guild_id WHERE x.source_id = s.id AND x.enabled = 1 AND g.removed_at IS NULL AND COALESCE(x.channel_id, g.channel_id) IS NOT NULL)
-  OR EXISTS (SELECT 1 FROM dm_subs d LEFT JOIN dm_users m ON m.user_id = d.user_id WHERE d.source_id = s.id AND m.blocked_at IS NULL))
+  OR EXISTS (SELECT 1 FROM dm_subs d LEFT JOIN dm_users m ON m.user_id = d.user_id LEFT JOIN dm_prefs p ON p.user_id = d.user_id WHERE d.source_id = s.id AND m.blocked_at IS NULL AND COALESCE(p.off, 0) = 0))
   ORDER BY s.next_check, s.id LIMIT ?2`;
 const FAN_CHANNELS = `INSERT OR IGNORE INTO deliveries (update_id, kind, guild_id, target, role_id, status, next_at, created_at)
   SELECT u.id, 'channel', s.guild_id, COALESCE(s.channel_id, g.channel_id), s.role_id, 'queued', ?3, ?3
@@ -38,7 +40,9 @@ const FAN_CHANNELS = `INSERT OR IGNORE INTO deliveries (update_id, kind, guild_i
 const FAN_DMS = `INSERT OR IGNORE INTO deliveries (update_id, kind, guild_id, target, role_id, status, next_at, created_at)
   SELECT u.id, 'dm', NULL, d.user_id, NULL, 'queued', ?3, ?3
   FROM dm_subs d JOIN updates u ON u.source_id = ?1 AND u.ukey = ?2 AND u.created_at = ?3 LEFT JOIN dm_users m ON m.user_id = d.user_id
-  WHERE d.source_id = ?1 AND m.blocked_at IS NULL`;
+  WHERE d.source_id = ?1 AND m.blocked_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM dm_prefs p WHERE p.user_id = d.user_id AND p.off = 1)
+    AND NOT EXISTS (SELECT 1 FROM dm_mutes x WHERE x.user_id = d.user_id AND x.source_id = d.source_id)`; // 08/12: "Stop these DMs", "Mute <game>"
 
 export async function runCron(env, now = Date.now(), opts = {}) {
   const sum = { checked: [], skipped: 0, events: [], sent: 0, failed: 0, deferred: 0, dropped: 0, removedGuilds: [], reads: 0, discordCalls: 0 };
@@ -97,13 +101,16 @@ export async function checkSources(env, now, net, sum) {
 // ---- 3: send what is queued, within the budget and the per-server limits
 export async function deliver(env, now, dc, budget, sum) {
   if (budget <= 0) return;
-  const due = (await env.DB.prepare(`SELECT d.*, u.embed, u.source_id, m.dm_channel_id, g.fail_streak, g.removed_at, CASE WHEN p.ping_all = 1 THEN p.all_role_id END AS all_role, p.message_id AS picker FROM deliveries d JOIN updates u ON u.id = d.update_id
-    LEFT JOIN dm_users m ON d.kind = 'dm' AND m.user_id = d.target LEFT JOIN guilds g ON g.id = d.guild_id LEFT JOIN panels p ON d.kind = 'channel' AND p.guild_id = d.guild_id
+  const due = (await env.DB.prepare(`SELECT d.*, u.embed, u.source_id, o.name AS game_name, m.dm_channel_id, pr.off AS dm_off, CASE WHEN mu.user_id IS NULL THEN 0 ELSE 1 END AS dm_muted, g.fail_streak, g.removed_at, CASE WHEN p.ping_all = 1 THEN p.all_role_id END AS all_role, p.message_id AS picker FROM deliveries d JOIN updates u ON u.id = d.update_id
+    LEFT JOIN sources o ON o.id = u.source_id LEFT JOIN dm_users m ON d.kind = 'dm' AND m.user_id = d.target
+    LEFT JOIN dm_prefs pr ON d.kind = 'dm' AND pr.user_id = d.target LEFT JOIN dm_mutes mu ON d.kind = 'dm' AND mu.user_id = d.target AND mu.source_id = u.source_id
+    LEFT JOIN guilds g ON g.id = d.guild_id LEFT JOIN panels p ON d.kind = 'channel' AND p.guild_id = d.guild_id
     WHERE d.status = 'queued' AND d.next_at <= ?1 ORDER BY d.id LIMIT ?2`).bind(now, RUN.deliveriesMax).all()).results || [];
   if (!due.length) return;
   const hour = new Map(((await env.DB.prepare("SELECT COALESCE(guild_id, 'u:' || target) AS k, COUNT(*) AS n FROM deliveries WHERE status = 'sent' AND sent_at > ?1 GROUP BY k").bind(now - HOUR).all()).results || []).map((r) => [r.k, r.n]));
   const st = [], perGuild = new Map(), perTarget = new Map(), dead = new Map(), gone = new Set(), streak = new Map(), dmChannel = new Map();
   let stop = false;
+  const gate = dmGate(env, due, { every: RUN.gateEvery });
   const done = (d, status, error = null) => st.push(env.DB.prepare('UPDATE deliveries SET status = ?2, error = ?3, tries = tries + ?4, sent_at = CASE WHEN ?2 = \'sent\' THEN ?5 ELSE sent_at END WHERE id = ?1').bind(d.id, status, error, status === 'sent' || status === 'failed' ? 1 : 0, now));
   const later = (d, ms, error = null, tried = 1) => st.push(env.DB.prepare('UPDATE deliveries SET next_at = ?2, error = ?3, tries = tries + ?4 WHERE id = ?1').bind(d.id, now + ms, error, tried));
   const log = (d, error) => st.push(failureStmt(env, { guild: d.guild_id, user: d.kind === 'dm' ? d.target : null, source: d.source_id || null, target: d.kind === 'dm' ? null : d.target, error }, now));
@@ -115,24 +122,34 @@ export async function deliver(env, now, dc, budget, sum) {
     if (stop || dc.calls >= budget) break;
     const pg = perGuild.get(gk) || 0;
     if (pg >= RUN.perGuildRun || (hour.get(gk) || 0) + pg >= RUN.perGuildHour || (perTarget.get(tk) || 0) >= RUN.perTargetRun) { sum.deferred++; continue; } // stays queued: next run
-    let channel = d.kind === 'dm' ? dmChannel.get(d.target) || d.dm_channel_id : d.target;
-    if (d.kind === 'dm' && !channel) {
-      if (dc.calls + 2 > budget) break;
-      const r = await dc('POST', '/users/@me/channels', { recipient_id: d.target });
-      if (!r.ok || !r.data?.id) {
-        if (r.status === 429) { later(d, r.retryAfter || 5000, 'rate limited', 0); if (r.global) stop = true; sum.deferred++; continue; }
-        if (r.status >= 500 || r.network) { retry(d, r); continue; }
-        blockDm(d, explain(r)); continue;
-      }
-      channel = r.data.id; dmChannel.set(d.target, channel);
-      st.push(env.DB.prepare('INSERT INTO dm_users (user_id, dm_channel_id, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (user_id) DO UPDATE SET dm_channel_id = ?2').bind(d.target, channel, now));
-    }
     // 06/12: a server with a game picker: the footer also says "Pick your games: /games" (newcomers learn it)
     const embed = d.kind === 'channel' && d.picker ? withPickHint(parse(d.embed, {})) : parse(d.embed, {});
-    // the game's role, and the game picker's All role (05/12: when 'ping All' is on for the server)
-    const roles = [...new Set([d.role_id, d.kind === 'channel' ? d.all_role : null].filter(Boolean))];
-    const body = roles.length ? { content: roles.map((r) => `<@&${r}>`).join(' '), embeds: [embed], allowed_mentions: { roles } } : { embeds: [embed], allowed_mentions: { parse: [] } };
-    const r = await dc('POST', `/channels/${channel}/messages`, body);
+    let r;
+    if (d.kind === 'dm') {
+      // 08/12: through src/dm.js (the person's "Stop these DMs" / "Mute <game>", and the buttons under the DM)
+      const off = await gate(d.target, d.source_id); // read again if the run is a few seconds old (a Stop pressed meanwhile)
+      if (off) { done(d, 'dropped', 'the person turned these DMs off'); sum.dropped++; continue; }
+      const known = dmChannel.get(d.target) || d.dm_channel_id;
+      if (!known && dc.calls + 2 > budget) break;
+      const s = await sendDm(env, dc, d.target, { embeds: [embed], allowed_mentions: { parse: [] } }, { channel: known, game: { id: d.source_id, name: d.game_name }, off });
+      if (s.off) { done(d, 'dropped', 'the person turned these DMs off'); sum.dropped++; continue; }
+      if (s.stage === 'open') {
+        const o = s.res;
+        if (o.status === 429) { later(d, o.retryAfter || 5000, 'rate limited', 0); if (o.global) stop = true; sum.deferred++; continue; }
+        if (o.status >= 500 || o.network) { retry(d, o); continue; }
+        blockDm(d, explain(o)); continue;
+      }
+      if (s.opened) {
+        dmChannel.set(d.target, s.channel);
+        st.push(env.DB.prepare('INSERT INTO dm_users (user_id, dm_channel_id, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (user_id) DO UPDATE SET dm_channel_id = ?2').bind(d.target, s.channel, now));
+      }
+      r = s.res;
+    } else {
+      // the game's role, and the game picker's All role (05/12: when 'ping All' is on for the server)
+      const roles = [...new Set([d.role_id, d.all_role].filter(Boolean))];
+      const body = roles.length ? { content: roles.map((x) => `<@&${x}>`).join(' '), embeds: [embed], allowed_mentions: { roles } } : { embeds: [embed], allowed_mentions: { parse: [] } };
+      r = await dc('POST', `/channels/${d.target}/messages`, body);
+    }
     perGuild.set(gk, pg + 1); perTarget.set(tk, (perTarget.get(tk) || 0) + 1);
     if (r.ok) {
       done(d, 'sent'); sum.sent++;
