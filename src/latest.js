@@ -108,6 +108,7 @@ export async function planServer(env, gid, { game = null, where = 'channels', he
   }
   if (!list.length) return { error: 'No game is on in this server yet. Pick some with `/updates games`.' };
   let allRole = null;
+  if (ping && g?.pings_off) return { pingsOff: true, items: list.map((gm) => ({ id: gm.id, name: gm.short || gm.name, target: where === 'here' ? here : gm.channel || g?.channel_id || null, roles: [] })) }; // round 2: "Pings in this server: off"
   if (ping) { const p = await env.DB.prepare('SELECT ping_all, all_role_id FROM panels WHERE guild_id = ?1').bind(gid).first(); allRole = p?.ping_all ? p.all_role_id || null : null; }
   return { items: list.map((gm) => ({ id: gm.id, name: gm.short || gm.name, target: where === 'here' ? here : gm.channel || g?.channel_id || null, roles: ping ? [...new Set([gm.role, allRole].filter(Boolean))] : [] })) };
 }
@@ -201,7 +202,7 @@ export async function resend(env, dc, items, { dm = null, site = '', now = Date.
 
 // ---- the private answer (Discord)
 const names = (list) => clip(list.map((n) => safe(n)).join(', '), 400);
-export function summaryText(res, { dm = false, ping = false, where = 'channels' } = {}) {
+export function summaryText(res, { dm = false, ping = false, where = 'channels', pingsOff = false } = {}) {
   const lines = [];
   if (res.dmOff) return OFF_TEXT;
   if (res.dmError) return res.dmError.code === CANNOT_DM || res.dmError.status === 403
@@ -212,7 +213,8 @@ export function summaryText(res, { dm = false, ping = false, where = 'channels' 
   if (res.sent.length) {
     const head = `✅ Re-sent ${res.sent.length} update${res.sent.length === 1 ? '' : 's'}${dm ? ' to your DMs' : one ? ` to <#${res.sent[0].channel}>` : ''}, marked as old: `;
     lines.push(head + res.sent.map((x) => `${safe(x.name)}${when(x)}${!dm && !one ? ` → <#${x.channel}>` : ''}`).join(', ') + '.');
-    if (!dm) lines.push(ping ? (res.sent.some((x) => x.pinged.length) ? 'Their ping roles were mentioned.' : 'None of these games has a ping role, so nobody was mentioned.') : 'Nobody was pinged (add `ping:True` to mention their roles).');
+    if (!dm && pingsOff) lines.push('Nobody was pinged: **pings in this server are off** (`/updates server pings:on` turns them on).');
+    else if (!dm) lines.push(ping ? (res.sent.some((x) => x.pinged.length) ? 'Their ping roles were mentioned.' : 'None of these games has a ping role, so nobody was mentioned.') : 'Nobody was pinged (add `ping:True` to mention their roles).');
   } else lines.push('Nothing was re-sent.');
   if (res.none.length) lines.push(`No update seen yet for ${names(res.none)}.`);
   if (res.unread.length) lines.push(`⚠️ Couldn't read ${names(res.unread)} right now (the game's source didn't answer). Try again later.`);

@@ -9,7 +9,9 @@
 //                (the latest update of each of their DM games, again) and /updates help.
 //   the game picker's staff role (05/12) may also use /updates picks (a member's picks), and nothing else.
 import { makeDiscord, editOriginal, explain, CANNOT_DM } from './discord.js';
-import { ALL, makeIo, panelConfig, getPanel, savePanel, postPanel, refreshPanel, forgetSomewhere, makeChannel, makeRoles, getPicks, setPicksSomewhere, repairSomewhere, repairText, permsHelp, missingOf, LOCK_GRACE, isLocked, setDmFor, pickerChannelFlow, OPEN_ID } from './panel.js';
+import { ALL, makeIo, panelConfig, getPanel, savePanel, postPanel, refreshPanel, forgetSomewhere, makeChannel, makeRoles, getPicks, setPicksSomewhere, repairSomewhere, repairText, permsHelp, missingOf, LOCK_GRACE, isLocked, setDmFor, setPingsFor, pickerChannelFlow, OPEN_ID } from './panel.js';
+import { helpPage, HELP_PAGES } from './help.js';
+import { serverSwitches, setServerSwitches, switchesText, switchesHelp, isOwner, leaveConfirm, leaveServer, LEAVE_ID, LEAVE_NO, KEEP_DAYS } from './server.js';
 import { parseEmoji } from './emoji.js';
 import { makeNet, steamSearch } from './sources.js';
 import { testEmbed, GENERIC_TEST, DM_TEST_TEXT, GENERIC_DM_TEST } from './embeds.js';
@@ -21,7 +23,7 @@ import {
   ensureGuild, getGuild, setGuildChannel, serverGames, setSub, setEnabledMany, customCount, addGame, getSource,
   ensureDmUser, userGames, setDm, setDmMany, failuresOf, cooldown, LIMITS,
 } from './store.js';
-import { sendDm, dmsOff, setDmsOff, muteGame, unmuteGame, mutedList, gameName, OFF_TEXT, onButton, STOP_ID, ON_ID, SETTINGS_ID, UNMUTES_ID, muteId, unmuteId } from './dm.js';
+import { sendDm, dmsOff, setDmsOff, serverDmsOff, muteGame, unmuteGame, mutedList, gameName, OFF_TEXT, SERVER_OFF_TEXT, onButton, STOP_ID, ON_ID, SETTINGS_ID, UNMUTES_ID, muteId, unmuteId } from './dm.js';
 import { clip, safe, parse, MINUTE } from './util.js';
 
 const EPHEMERAL = 64, COLOR = 0x5865f2, TEXT = new Set([0, 5]);
@@ -111,13 +113,20 @@ export async function handleInteraction(env, i, ctx, origin) {
   // DMs: no server) and a person's own DM games (menus "d:...", the test DM button) are for everyone too: each
   // only ever changes the settings of the person who pressed it
   const cid = i.type === 3 ? i.data?.custom_id || '' : '';
-  if (i.type === 2 && (i.data?.name === 'games' || i.data?.name === 'mysettings')) return gamesCommand(env, i, origin);
-  if (cid === OPEN_ID) return gamesCommand(env, i, origin);
-  if (/^m:(pick|dm)$/.test(cid)) return memberComponent(env, i, ctx);
+  if (i.type === 2 && (i.data?.name === 'games' || i.data?.name === 'mysettings')) return gamesCommand(env, i, origin, ctx);
+  // round 2: /help (everyone) and its section buttons (h:members, h:staff, h:settings), and the leave confirm buttons
+  // (lv:..., their own check: the person who presses must manage the server, or be the bot's owner)
+  if (i.type === 2 && i.data?.name === 'help') return reply('', helpPage(gid && canManage(i) ? 'staff' : 'members', { invite: inviteUrl(env.APP_ID) }));
+  const hp = /^h:(\w+)$/.exec(cid);
+  if (hp && HELP_PAGES.some(([p]) => p === hp[1])) return updateMsg('', helpPage(hp[1], { invite: inviteUrl(env.APP_ID) }));
+  if (cid.startsWith('lv:')) return leaveButton(env, i, ctx);
+  if (cid === OPEN_ID) return gamesCommand(env, i, origin, ctx);
+  if (/^m:(pick|dm|ping)$/.test(cid)) return memberComponent(env, i, ctx);
   if (cid === MY_DM_ID) return reply('', await dmView(env, userOf(i), gid, siteOf(env, origin)));
   if (cid.startsWith('dm:')) return dmButton(env, i, origin);
   if (cid === 'dmtest' || /^d:(cat|own):\d$/.test(cid)) return component(env, i, ctx, origin);
-  if (gid && !canManage(i) && !(await staffMayPick(env, i))) return i.type === 4 ? { type: 8, data: { choices: [] } } : reply(NOT_ADMIN);
+  const ownerLeave = i.type === 2 && i.data?.name === 'updates' && i.data?.options?.[0]?.name === 'leave' && isOwner(env, userOf(i));
+  if (gid && !canManage(i) && !ownerLeave && !(await staffMayPick(env, i))) return i.type === 4 ? { type: 8, data: { choices: [] } } : reply(NOT_ADMIN);
   if (i.type === 4) return autocomplete(env, i);
   if (i.type === 3) return component(env, i, ctx, origin);
   if (i.type !== 2 || i.data?.name !== 'updates') return reply('Unknown command.');
@@ -125,7 +134,7 @@ export async function handleInteraction(env, i, ctx, origin) {
   const uid = userOf(i);
   const site = siteOf(env, origin);
 
-  if (sub === 'help') return reply(HELP(env));
+  if (sub === 'help') return reply('', helpPage('staff', { invite: inviteUrl(env.APP_ID) }));
   if (sub === 'dm') return dmCommand(env, i, o, uid, gid, site);
   if (sub === 'test' && o.where?.value === 'dm') return dmTestCommand(env, i, ctx, o, uid, gid, site);
   if (sub === 'latest' && !gid) return latestDm(env, i, ctx, o, uid, site);
@@ -134,6 +143,8 @@ export async function handleInteraction(env, i, ctx, origin) {
   if (!gid) return reply('This works in a server, for its admins. Here you can use `/updates dm` (your DM updates), `/updates test where:dm` (a test DM), `/updates latest` (the latest update of your DM games, again) and `/updates help`.');
   if (!installedHere(i)) return notHere(env, gid);
   if (sub === 'list') return listCommand(env, i, gid);
+  if (sub === 'server') return serverCommand(env, i, ctx, o, gid);
+  if (sub === 'leave') return reply('', leaveConfirm(gid));
   if (sub === 'latest') return latestCommand(env, i, ctx, o, gid, site);
 
   if (sub === 'setup' && o.create?.value) return setupCreate(env, i, ctx, o, gid);
@@ -312,6 +323,7 @@ async function panelCommand(env, i, ctx, o, gid) {
       lines.push(r.picker.existed ? `🎮 Its own channel is still <#${r.picker.channel}> (members read, react and press **Pick my games**, never type).`
         : `🎮 Made <#${r.picker.channel}>${r.picker.top ? ` at the top of ${where}` : ''}: members read, react and press **Pick my games**, never type.${r.picker.top ? '' : ` ⚠️ It couldn't be moved to the top (${r.picker.topError}): drag it there.`}`);
     }
+    if (saved.dm && r.cfg.serverDmsOff) lines.push('ℹ️ **DM me** is on, but **DMs from this server are off**, so the picker hides it. `/updates server dms:on` shows it again.');
     if (r.pin?.ok) lines.push(`📌 Pinned in <#${r.channel}>: members find it under **Pins**.`);
     else if (r.pin?.note) lines.push(`📌 Not pinned: ${r.pin.note}.`);
     if (r.cfg.shared) lines.push(`ℹ️ The picker shares <#${r.channel}> with update posts, so each new post pushes it up. \`/updates panel create:True\` moves it to its own channel at the top (nothing moves until you run it).`);
@@ -364,14 +376,18 @@ function memberMessage(cfg, row, { locked = false, note = '', off = false } = {}
   const options = cfg.games.map((x) => ({ label: clip(x.short || x.name, 100), value: x.id, emoji: emojiOf(x.emoji), default: picks.has(x.id) }));
   if (cfg.allRole) options.push({ label: 'All games', value: ALL, emoji: emojiOf(cfg.allEmoji), description: 'Every update, every game', default: picks.has(ALL) });
   const rows = [{ type: 1, components: [{ type: 3, custom_id: 'm:pick', min_values: 0, max_values: options.length, placeholder: locked ? 'Locked by the staff' : 'Pick your games (add or remove)', disabled: locked, options }] }];
+  const quiet = !!row?.pings_off; // round 2: "Ping me here" off
   const buttons = [];
   if (cfg.dm) buttons.push({ type: 2, custom_id: 'm:dm', style: row?.dm ? 3 : 2, label: `DM me my games: ${row?.dm ? 'on' : 'off'}${row?.dm && off ? ' (paused)' : ''}`, emoji: emojiOf(cfg.dmEmoji) });
   buttons.push(dmSwitch(off), { type: 2, custom_id: MY_DM_ID, style: 2, label: 'My DM games', emoji: { name: '📬' } });
+  buttons.push({ type: 2, custom_id: 'm:ping', style: quiet ? 2 : 3, label: `Ping me here: ${quiet ? 'off' : 'on'}`, emoji: { name: quiet ? '🔕' : '🔔' } }); // round 2
   rows.push({ type: 1, components: buttons });
   const how = locked ? LOCKED_TEXT : `Pick in the menu to add or remove games: you get each game's role, and its updates ping you here.${cfg.allRole ? ' Picking every game puts you on **All games**.' : ''}${cfg.lock ? ` 🔒 Your picks are final ${LOCK_GRACE / MINUTE} minutes after your first pick.` : ''}`;
   const all = cfg.allRole ? `\n${emojiShowSafe(cfg.allEmoji)} **All games** = one role for every game on this server's picker: every update here pings you.` : '';
-  const dms = `\n**DMs from PatchPing:** ${off ? '🔕 off, from every server (nothing is sent to you)' : '🔔 on'}${cfg.dm ? ` · **This server's games in your DMs:** ${row?.dm ? 'on' : 'off'}` : ''}`;
-  return { content: clip(`${note ? note + '\n' : ''}**Your games here** (only you see this): ${safe(names)}${row?.dm ? ' · 📩 in your DMs too' : ''}\n${how}${all}\n🔔 Pings here come from your game roles: remove a game to stop its pings.${dms}`, 1900), components: rows };
+  const pings = quiet ? "\n🔕 **Ping me here: off**: you don't hold this server's game roles, so its posts don't ping you. Your picks are kept: turn it on to get the roles back."
+    : `\n🔔 **Ping me here: on**: your game roles ping you here.${cfg.pingsOff ? " (The staff turned pings off in this server for now, so posts ping nobody.)" : ''} Press **Ping me here** to stop all pings here and keep your picks.`;
+  const dms = `\n**DMs from PatchPing:** ${off ? '🔕 off, from every server (nothing is sent to you)' : '🔔 on'}${cfg.dm ? ` · **This server's games in your DMs:** ${row?.dm ? 'on' : 'off'}` : cfg.serverDmsOff ? " · **DMs from this server:** off (the staff's choice)" : ''}`;
+  return { content: clip(`${note ? note + '\n' : ''}**Your games here** (only you see this): ${safe(names)}${row?.dm ? ' · 📩 in your DMs too' : ''}\n${how}${all}${pings}${dms}`, 1900), components: rows };
 }
 const emojiShowSafe = (s) => { const e = parseEmoji(s); return !e ? '⭐' : e.id ? `<${e.animated ? 'a' : ''}:${e.name}:${e.id}>` : e.name; };
 // a server without game roles: only their DM settings
@@ -395,7 +411,7 @@ async function settingsView(env, i, origin, note = '', { dmGames = false } = {})
 }
 // also /mysettings and the picker's "Pick my games" button (m:open): the same private answer, as a new private
 // message (the picker itself never changes)
-async function gamesCommand(env, i, origin) {
+async function gamesCommand(env, i, origin, ctx) {
   const gid = i.guild_id || null, uid = userOf(i);
   // /mysettings dms:on|off: all DMs from PatchPing on or off, as a command too (for when there's no room for the button)
   const dms = i.type === 2 ? (i.data?.options || []).find((x) => x.name === 'dms')?.value : null;
@@ -403,6 +419,20 @@ async function gamesCommand(env, i, origin) {
   if (dms === 'on' || dms === 'off') {
     await setDmsOff(env, uid, dms === 'off');
     note = dms === 'off' ? "🔕 **Done: PatchPing won't DM you any more**, from any server. `/mysettings dms:on` turns them back on." : '🔔 **DMs from PatchPing are on again.**';
+  }
+  // round 2: /mysettings pings:on|off = "Ping me here" (this server)
+  const pings = i.type === 2 ? (i.data?.options || []).find((x) => x.name === 'pings')?.value : null;
+  if (pings === 'on' || pings === 'off') {
+    if (!gid || !installedHere(i)) note = [note, '**Ping me here** is about one server: use `/mysettings pings:' + pings + '` in that server.'].filter(Boolean).join('\n');
+    else {
+      const cfg = await panelConfig(env, gid);
+      if (cfg.games.length || cfg.allRole) {
+        const name = i.member?.nick || i.member?.user?.global_name || i.member?.user?.username || null;
+        defer(ctx, env, i, async (dc) => { const m = await pingsAnswer(env, makeIo(env, dc), cfg, i, pings === 'off', name); return note ? { ...m, content: clip(note + '\n' + m.content, 1900) } : m; });
+        return DEFERRED;
+      }
+      note = [note, "This server has no game roles yet, so it can't ping you (nothing to switch)."].filter(Boolean).join('\n');
+    }
   }
   if (!gid) {
     if (i.type === 3) return reply('This button is out of date. Run `/mysettings` again.');
@@ -432,6 +462,11 @@ async function memberComponent(env, i, ctx) {
     });
     return { type: 6 };
   }
+  if (i.data.custom_id === 'm:ping') { // round 2: "Ping me here" on or off (not bound by the lock: it's their own pings)
+    const off = !row?.pings_off;
+    defer(ctx, env, i, async (dc) => pingsAnswer(env, makeIo(env, dc), cfg, i, off, name));
+    return { type: 6 };
+  }
   // m:dm: "DM me my games" on or off (not bound by the lock: it's their own DMs)
   const on = !row?.dm;
   defer(ctx, env, i, async (dc) => {
@@ -440,11 +475,27 @@ async function memberComponent(env, i, ctx) {
     if (!on && cfg.message && cfg.channel) { io.q.removeUser(cfg.channel, cfg.message, cfg.dmEmoji, uid); await io.q.idle(); } // their 📩 reaction follows
     const now = await getPicks(env, gid, uid);
     const note = r.off ? '🔕 **Your DMs from PatchPing are off** (every server), so this stays off. Press **Turn DMs back on** first, then this button.'
+      : r.serverOff ? "🔕 **DMs from this server are off** (the staff's choice), so this stays off. Your own DM games (**My DM games**) still come."
       : !r.ok ? (r.closed ? '❌ **Your DMs are closed to PatchPing**, so DMs stay off. Allow direct messages from this server (its Privacy Settings), then press the button again.' : `❌ The DM couldn't be sent: ${r.why}. DMs stay off.`)
         : on ? '✅ DMs on: PatchPing just sent you a short DM, and the games you pick will come to your DMs too.' : '✅ DMs off for these games.';
     return memberMessage(cfg, now, { note, locked: isLocked(cfg, now) && !staff, off: await dmsOff(env, uid) });
   });
   return { type: 6 };
+}
+
+// round 2: "Ping me here" switched (the button, or /mysettings pings:on|off) → their settings answer, with what happened.
+// Their roles change in one call (src/panel.js setPingsFor); what Discord didn't take yet is healed later.
+async function pingsAnswer(env, io, cfg, i, off, name = null) {
+  const uid = userOf(i);
+  const r = await setPingsFor(io, cfg, uid, off, { roles: Array.isArray(i.member?.roles) ? i.member.roles : null, name });
+  const now = await getPicks(env, cfg.gid, uid);
+  const staff = canManage(i) || (!!cfg.staffRole && (i.member?.roles || []).includes(cfg.staffRole));
+  const blocked = r.failed.some((f) => f.why === 'perms' || f.why === 'gone');
+  const note = blocked ? `⚠️ Saved, but Discord didn't let PatchPing ${off ? 'take your game roles away' : 'give your game roles back'}: tell an admin (PatchPing needs **Manage Roles**, and its role above the game roles).`
+    : r.heal ? '⏳ Saved. Discord asked PatchPing to slow down, so your roles follow within a few minutes (PatchPing keeps trying).'
+      : off ? "🔕 **Ping me here: off.** This server's game roles were taken away, so its update posts won't ping you. Your picks are kept."
+        : '🔔 **Ping me here: on.** Your game roles are back, so update posts for your games ping you here again.';
+  return memberMessage(cfg, now, { note, locked: isLocked(cfg, now) && !staff, off: await dmsOff(env, uid) });
 }
 
 // ---- 08/12: the buttons under every DM (src/dm.js), and the DM switch in /mysettings. They work in DMs (no
@@ -527,7 +578,10 @@ async function channelTest(env, i, ctx, o, gid, site) {
 // shared with the website's Test and Test ping buttons → { ok, error?, pinged?, pingNote(name) }
 export async function postTest(env, dc, { gid, target, src, role = null, site = '', appPerms = null, testPing = role !== null }) {
   let ping = null, note = null;
-  if (testPing && !role) note = (n) => `**No ping role is set for ${n}**, so nobody was mentioned. Pick one with \`/updates ping\` (or on the website).`;
+  // round 2: "Pings in this server: off" holds for tests too
+  const quiet = testPing && !!(await env.DB.prepare('SELECT pings_off FROM guilds WHERE id = ?1').bind(gid).first())?.pings_off;
+  if (quiet) { note = () => '**Pings in this server are off**, so nobody was mentioned. Turn them on with `/updates server pings:on` (or the dashboard\'s Server switches).'; role = null; }
+  else if (testPing && !role) note = (n) => `**No ping role is set for ${n}**, so nobody was mentioned. Pick one with \`/updates ping\` (or on the website).`;
   if (role) {
     const roles = await dc('GET', `/guilds/${gid}/roles`);
     const found = roles.ok && Array.isArray(roles.data) ? roles.data.find((x) => x.id === role) : null;
@@ -559,7 +613,7 @@ async function latestCommand(env, i, ctx, o, gid, site) {
   const plan = await planServer(env, gid, { game: o.game?.value || null, where, here, ping });
   if (plan.error) return reply(plan.error);
   if (!(await cooldown(env, 'latest:' + gid, LATEST.gap))) return reply(`One re-send a minute per server, please (it posts a message per game). Try again in a minute.`);
-  defer(ctx, env, i, async (dc) => ({ content: summaryText(await resend(env, dc, plan.items, { site }), { ping, where }) }));
+  defer(ctx, env, i, async (dc) => ({ content: summaryText(await resend(env, dc, plan.items, { site }), { ping, where, pingsOff: plan.pingsOff }) }));
   return DEFERRED;
 }
 // in DMs with PatchPing: the person's DM games, to their DMs
@@ -581,15 +635,18 @@ async function dmTestCommand(env, i, ctx, o, uid, gid, site) {
     src = await sourceFor(env, gm.id);
   }
   if (await dmsOff(env, uid)) return reply(OFF_TEXT, { components: [onButton()] });
+  if (gid && (await serverDmsOff(env, gid))) return reply(SERVER_OFF_TEXT); // round 2: used in a server whose DMs are off
   if (!(await cooldown(env, 'dmtest:' + uid, TEST_GAP))) return reply('One test DM every 30 seconds, please.');
-  defer(ctx, env, i, async (dc) => testDmAnswer(await sendTestDm(env, dc, uid, src, site)));
+  defer(ctx, env, i, async (dc) => testDmAnswer(await sendTestDm(env, dc, uid, src, site, Date.now(), gid)));
   return DEFERRED;
 }
 const testDmAnswer = (r) => (r.ok ? { content: '✅ Test DM sent: check your DMs with PatchPing.' } : r.off ? { content: OFF_TEXT, components: [onButton()] } : { content: '❌ ' + r.error });
-// a test DM (through src/dm.js like every DM: nothing is sent while their DMs are off) → { ok, off?, error?, closed? }
-export async function sendTestDm(env, dc, uid, src = null, site = '', now = Date.now()) {
-  const s = await sendDm(env, dc, uid, { content: DM_TEST_TEXT, embeds: [src ? testEmbed(src, now, site, 'in your DMs') : GENERIC_DM_TEST(now)], allowed_mentions: { parse: [] } });
+// a test DM (through src/dm.js like every DM: nothing is sent while their DMs are off; server = the server it was asked
+// from, whose "DMs from this server" switch is checked too) → { ok, off?, serverOff?, error?, closed? }
+export async function sendTestDm(env, dc, uid, src = null, site = '', now = Date.now(), server = null) {
+  const s = await sendDm(env, dc, uid, { content: DM_TEST_TEXT, embeds: [src ? testEmbed(src, now, site, 'in your DMs') : GENERIC_DM_TEST(now)], allowed_mentions: { parse: [] } }, { server });
   if (s.off) return { ok: false, off: true, error: OFF_TEXT };
+  if (s.serverOff) return { ok: false, serverOff: true, error: SERVER_OFF_TEXT.replace(/^🔕 /, '') };
   if (!s.ok) return { ok: false, error: dmWhy(s.res, env), closed: isClosed(s.res) };
   // it worked: remember the DM channel, and lift a DM pause
   await env.DB.prepare('INSERT INTO dm_users (user_id, dm_channel_id, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (user_id) DO UPDATE SET dm_channel_id = ?2, blocked_at = NULL').bind(uid, s.channel, now).run();
@@ -608,7 +665,7 @@ async function listCommand(env, i, gid) {
   const lines = games.map((x) => `• **${safe(x.short || x.name)}** → ${x.channel ? `<#${x.channel}>` : g?.channel_id ? `<#${g.channel_id}>` : '_no channel_'}${x.role ? ` · pings <@&${x.role}>` : ''}${x.problem ? ' · ⚠️ source unreachable' : ''}`);
   const p = await getPanel(env, gid);
   const picker = p?.message_id ? `<#${p.channel_id}> · lock ${onOff(p.lock)} · DM me ${onOff(p.dm)}${p.all_role_id ? ` · All role <@&${p.all_role_id}>` : ''}` : '_none: `/updates panel`_';
-  let text = `**Update channel:** ${g?.channel_id ? `<#${g.channel_id}>` : '_none: `/updates setup`_'}\n**Game picker:** ${picker}\n**Games on (${games.length}):**\n${lines.join('\n') || '_none: `/updates games`_'}`;
+  let text = `**Update channel:** ${g?.channel_id ? `<#${g.channel_id}>` : '_none: `/updates setup`_'}\n**Game picker:** ${picker}\n${switchesText({ dms: !g?.dms_off, pings: !g?.pings_off })} (\`/updates server\`)\n**Games on (${games.length}):**\n${lines.join('\n') || '_none: `/updates games`_'}`;
   const f = await failuresOf(env, { guild: gid }, 3);
   if (f.length) text += '\n**Recent problems:**\n' + f.map((x) => `• <t:${Math.floor(x.at / 1000)}:R> ${x.error}`).join('\n');
   return reply(clip(text, 1900));
@@ -683,7 +740,8 @@ async function component(env, i, ctx, origin) {
   }
   await ensureDmUser(env, uid);
   const part = partOf(await userGames(env, uid, gid), group, Number(n));
-  await setDmMany(env, uid, Object.fromEntries(part.map((g) => [g.id, picked.has(g.id)])));
+  // only the games they changed (round 2: a game a server's picker added stays that server's until they pick it here)
+  await setDmMany(env, uid, Object.fromEntries(part.filter((g) => picked.has(g.id) !== !!g.enabled).map((g) => [g.id, picked.has(g.id)])));
   const view = await dmView(env, uid, gid, siteOf(env, origin));
   const old = i.message?.components?.flatMap((r) => r.components || []).find((c) => c.style === 5 && /\/me#t=/.test(c.url || ''));
   if (old) for (const r of view.components) for (const c of r.components) if (c.style === 5 && /\/me#t=/.test(c.url || '')) c.url = old.url; // the page link stays the same
@@ -717,18 +775,32 @@ async function autocomplete(env, i) {
   return choices([]);
 }
 
-const HELP = (env) => [
-  '**PatchPing** posts a message when a game gets an update: Fortnite, VALORANT, CS2, Deadlock, Minecraft, League of Legends, Roblox, many Steam games, and any Steam game or feed you add.',
-  '',
-  "**In a server, PatchPing is for its admins** (Manage Server or Administrator): members don't see `/updates` and it answers no one else (**Server Settings → Integrations** changes who sees it, not who may use it).",
-  '`/updates setup` pick the channel (`create:True` makes a #game-updates channel: members read and react) · `/updates games` turn games on or off · `/updates add` add any Steam game or a feed',
-  "`/updates channel` a game's own channel · `/updates ping` mention a role (`make:True` makes one) · `/updates web` the website dashboard",
-  `**Game picker:** \`/updates panel\` posts and pins a message: members react or press **Pick my games** to get a game's role (it makes the roles). \`create:True\` moves it to its own read-only channel at the top. Every game = **All games**. \`lock:on\` = members pick once (${LOCK_GRACE / MINUTE} min), then only staff (\`/updates picks\`). \`dm:on\` adds a 📩 reaction: their games in DMs too. \`repair:True\` re-syncs members' roles with their picks.`,
-  "`/updates test` a test message (`ping:True` mentions the game's role, `where:dm` a test DM to you) · `/updates list` what this server follows",
-  "`/updates latest` re-sends each game's latest update, marked as old (`ping:True` pings, `where:here` posts here)",
-  '',
-  "**For everyone: `/mysettings`** (anywhere): your games, DMs on or off (= `/games`, **Pick my games**). Every DM has a **Stop these DMs** button.",
-  '**In your DMs with PatchPing:** `/updates dm` your DM games · `/updates test where:dm` a test DM · `/updates latest` the latest updates again',
-  '',
-  `Add the bot to another server, or again here for the game picker's permissions (roles, channels, reactions, messages): ${inviteUrl(env.APP_ID)}`,
-].join('\n');
+// ---- round 2: /updates server dms:on|off pings:on|off (empty = show). Staff only (handleInteraction checked).
+async function serverCommand(env, i, ctx, o, gid) {
+  await ensureGuild(env, gid, textChannelHere(i));
+  const patch = {};
+  if (o.dms) patch.dms = o.dms.value === 'on';
+  if (o.pings) patch.pings = o.pings.value === 'on';
+  const before = await serverSwitches(env, gid);
+  const sw = Object.keys(patch).length ? await setServerSwitches(env, gid, patch) : before;
+  // the game picker shows or hides "DM me" when the DM switch changed
+  if (sw.dms !== before.dms) ctx.waitUntil(refreshPanel(makeIo(env, makeDiscord(env)), gid).catch((e) => console.error('picker refresh', e?.message || e)));
+  const head = Object.keys(patch).length ? '✅ Saved. ' : '';
+  return reply(`${head}${switchesText(sw)}\n${switchesHelp(sw)}`);
+}
+
+// ---- round 2: the leave confirm buttons ("lv:yes:<server>", "lv:no"). Only the server's staff (Manage Server or
+// Administrator, checked again on the press) or the bot's owner; only for the server the button was made in.
+async function leaveButton(env, i, ctx) {
+  const cid = i.data?.custom_id || '', gid = i.guild_id || null, uid = userOf(i);
+  if (cid === LEAVE_NO) return updateMsg('Cancelled: PatchPing stays in this server.', { components: [] });
+  const m = new RegExp(`^${LEAVE_ID}:(\\d{15,25})$`).exec(cid);
+  if (!m || !gid || m[1] !== gid) return reply('This button is out of date. Run `/updates leave` again.');
+  if (!canManage(i) && !isOwner(env, uid)) return reply(NOT_ADMIN);
+  defer(ctx, env, i, async (dc) => {
+    const r = await leaveServer(env, dc, gid, { by: uid });
+    if (!r.ok) return { content: `❌ PatchPing couldn't leave this server: ${r.error}. Nothing changed. Try again, or remove it in **Server Settings → Integrations**.` };
+    return { content: `👋 **PatchPing left this server.** Its settings are kept ${KEEP_DAYS} days (until <t:${Math.floor(r.until / 1000)}:D>): add it back before then and they come back.` };
+  });
+  return { type: 6 };
+}

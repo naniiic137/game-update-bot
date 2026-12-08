@@ -212,7 +212,7 @@ describe('/mysettings: every member\'s own settings place', () => {
     assert.match(text, /\*\*All games\*\* = one role for every game on this server's picker/);
     assert.match(text, /DMs from PatchPing:\*\* 🔔 on/);
     assert.equal(r.json.data.components[0].components[0].custom_id, 'm:pick');
-    assert.deepEqual(r.json.data.components[1].components.map((c) => c.custom_id), ['m:dm', STOP_ID, 'm:mydm']);
+    assert.deepEqual(r.json.data.components[1].components.map((c) => c.custom_id), ['m:dm', STOP_ID, 'm:mydm', 'm:ping']);
     const g = await command(w, 'games', { user: PLAYER, guild: G });
     assert.deepEqual(g.json, r.json, '/games is the same place');
     const b = await press(w, 'm:open', { user: PLAYER, guild: G });
@@ -342,7 +342,7 @@ describe('migration 0007 is additive', () => {
   test('applied on top of 0001-0006 with data in it: nothing changes, no prefs row = DMs on', async () => {
     const dir = new URL('../migrations/', import.meta.url);
     const files = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
-    assert.equal(files.at(-1), '0007_dm_settings.sql');
+    const upto = files.indexOf('0007_dm_settings.sql'); assert.ok(upto > 0); files.splice(upto + 1); // (later migrations: their own tests)
     const sql = readFileSync(new URL('0007_dm_settings.sql', dir), 'utf8').replace(/--.*$/gm, '');
     assert.doesNotMatch(sql, /\b(DROP|DELETE|UPDATE|RENAME|ALTER TABLE \w+ DROP)\b/i, 'only new tables');
     const db = new FakeD1();

@@ -2,7 +2,7 @@
 import { CATALOG, BY_ID, BY_APPID, STEAM_PATCH_TITLE, ICON, ART, sourceLine } from './catalog.js';
 import { KINDS, steamApp, steamSearch, parseFeed, SourceError } from './sources.js';
 import { parse, clip, safeUrl, sha256hex, MINUTE } from './util.js';
-import { unmuteStmt } from './dm.js';
+import { unmuteStmt, viaServerOff } from './dm.js';
 
 export const LIMITS = { customPerServer: 25, every: 15 * MINUTE, failuresShown: 10, seenKept: 60 };
 
@@ -12,7 +12,7 @@ export const getGuild = (env, gid) => env.DB.prepare('SELECT * FROM guilds WHERE
 export async function ensureGuild(env, gid, channel = null, now = Date.now()) {
   await env.DB.batch([
     env.DB.prepare('INSERT OR IGNORE INTO guilds (id, channel_id, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)').bind(gid, channel, now),
-    env.DB.prepare('UPDATE guilds SET removed_at = NULL, fail_streak = 0, channel_id = COALESCE(channel_id, ?2), updated_at = ?3 WHERE id = ?1 AND (removed_at IS NOT NULL OR channel_id IS NULL)').bind(gid, channel, now),
+    env.DB.prepare('UPDATE guilds SET removed_at = NULL, left_by = NULL, fail_streak = 0, channel_id = COALESCE(channel_id, ?2), updated_at = ?3 WHERE id = ?1 AND (removed_at IS NOT NULL OR channel_id IS NULL)').bind(gid, channel, now),
   ]);
   return getGuild(env, gid);
 }
@@ -92,8 +92,8 @@ export async function ensureDmUser(env, uid, now = Date.now()) {
 }
 // what a person can follow in DMs: the catalogue + the added games they follow + (in a server) that server's added games
 export async function userGames(env, uid, gid = null) {
-  const mine = (await env.DB.prepare('SELECT d.source_id, o.name, o.kind, o.config FROM dm_subs d LEFT JOIN sources o ON o.id = d.source_id WHERE d.user_id = ?1').bind(uid).all()).results || [];
-  const on = new Set(mine.map((r) => r.source_id));
+  const mine = (await env.DB.prepare(`SELECT d.source_id, o.name, o.kind, o.config, CASE WHEN d.via_server IS NOT NULL AND ${viaServerOff('d')} THEN 1 ELSE 0 END AS paused FROM dm_subs d LEFT JOIN sources o ON o.id = d.source_id WHERE d.user_id = ?1`).bind(uid).all()).results || [];
+  const on = new Set(mine.filter((r) => !r.paused).map((r) => r.source_id)); // round 2: a game from a server whose DMs are off doesn't come, so it shows off
   const out = CATALOG.map((g) => view(g, { group: 'cat', enabled: on.has(g.id) }));
   const seen = new Set(out.map((g) => g.id));
   const add = (r) => { if (!seen.has(r.source_id) && r.name) { seen.add(r.source_id); out.push(ownView(r, { enabled: on.has(r.source_id) })); } };
@@ -101,11 +101,14 @@ export async function userGames(env, uid, gid = null) {
   if (gid) (((await env.DB.prepare('SELECT s.source_id, o.name, o.kind, o.config FROM subs s JOIN sources o ON o.id = s.source_id WHERE s.guild_id = ?1').bind(gid).all()).results) || []).forEach(add);
   return out;
 }
+// round 2: a DM game turned on by hand is the person's own (not from a server's game picker any more), so a server's
+// "DMs from this server: off" doesn't stop it
+const ownStmt = (env, uid, sid) => env.DB.prepare('UPDATE dm_subs SET via_server = NULL WHERE user_id = ?1 AND source_id = ?2 AND via_server IS NOT NULL').bind(uid, sid);
 export async function setDm(env, uid, sid, on, now = Date.now()) {
   if (on) {
     if (BY_ID.has(sid)) await ensureCatalogSource(env, sid, now);
     else if (!(await getSource(env, sid))) return false;
-    await env.DB.batch([env.DB.prepare('INSERT OR IGNORE INTO dm_subs (user_id, source_id, created_at) VALUES (?1, ?2, ?3)').bind(uid, sid, now), unmuteStmt(env, uid, sid)]); // on by hand = not muted
+    await env.DB.batch([env.DB.prepare('INSERT OR IGNORE INTO dm_subs (user_id, source_id, created_at) VALUES (?1, ?2, ?3)').bind(uid, sid, now), unmuteStmt(env, uid, sid), ownStmt(env, uid, sid)]); // on by hand = not muted, and theirs
   } else await env.DB.prepare('DELETE FROM dm_subs WHERE user_id = ?1 AND source_id = ?2').bind(uid, sid).run();
   return true;
 }
@@ -113,7 +116,7 @@ export async function setDmMany(env, uid, map, now = Date.now()) {
   const st = [];
   for (const [sid, on] of Object.entries(map)) {
     const g = BY_ID.get(sid);
-    if (on) { if (g) st.push(ensureCatalogStmt(env, g, now)); st.push(env.DB.prepare('INSERT OR IGNORE INTO dm_subs (user_id, source_id, created_at) SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM sources WHERE id = ?2)').bind(uid, sid, now), unmuteStmt(env, uid, sid)); }
+    if (on) { if (g) st.push(ensureCatalogStmt(env, g, now)); st.push(env.DB.prepare('INSERT OR IGNORE INTO dm_subs (user_id, source_id, created_at) SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM sources WHERE id = ?2)').bind(uid, sid, now), unmuteStmt(env, uid, sid), ownStmt(env, uid, sid)); }
     else st.push(env.DB.prepare('DELETE FROM dm_subs WHERE user_id = ?1 AND source_id = ?2').bind(uid, sid));
   }
   if (st.length) await env.DB.batch(st);

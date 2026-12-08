@@ -241,6 +241,11 @@ export class Gateway {
       case 'RESUMED': this.ready = true; this.s.attempts = 0; return this.save();
       case 'GUILD_CREATE': case 'GUILD_UPDATE':
         if (d.id) this.guilds.set(d.id, { owner: d.owner_id || null, roles: new Map((d.roles || []).map((r) => [r.id, BigInt(r.permissions || '0')])) });
+        // round 2: PatchPing is in this server, so a server it left (or was removed from) within the last 30 days
+        // gets its kept settings back (src/server.js leaveServer)
+        if (t === 'GUILD_CREATE' && d.id && !d.unavailable) {
+          try { await this.env.DB.prepare('UPDATE guilds SET removed_at = NULL, left_by = NULL, fail_streak = 0 WHERE id = ?1 AND removed_at IS NOT NULL').bind(d.id).run(); } catch (e) { console.error('restore a server', e?.message || e); }
+        }
         return null;
       case 'GUILD_DELETE': if (!d.unavailable) { this.guilds.delete(d.id); this.cfgs.delete(d.id); } return null;
       case 'GUILD_ROLE_CREATE': case 'GUILD_ROLE_UPDATE': this.guilds.get(d.guild_id)?.roles.set(d.role?.id, BigInt(d.role?.permissions || '0')); this.cfgs.delete(d.guild_id); return null;

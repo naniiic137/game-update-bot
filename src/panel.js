@@ -75,7 +75,8 @@ export async function savePanel(env, gid, patch, now = Date.now()) {
 export async function panelConfig(env, gid, list = null) {
   const [row, g] = await Promise.all([getPanel(env, gid), getGuild(env, gid)]);
   const p = row || {};
-  const dm = row ? !!row.dm : true;
+  // round 2: "DMs from this server: off" (the staff's server switch) hides "DM me" everywhere
+  const dm = (row ? !!row.dm : true) && !g?.dms_off;
   const allEmoji = p.all_emoji || ALL_EMOJI, dmEmoji = p.dm_emoji || DM_EMOJI;
   const every = list || (await serverGames(env, gid));
   const posts = new Set([g?.channel_id, ...every.filter((x) => x.enabled).map((x) => x.channel || g?.channel_id)].filter(Boolean));
@@ -89,7 +90,7 @@ export async function panelConfig(env, gid, list = null) {
   const view = (x) => ({ id: x.id, name: x.name, short: x.short || null, role: x.role || null, emoji: x.pick, color: x.color ?? null });
   return {
     gid, exists: !!row, channel: p.channel_id || null, message: p.message_id || null, updateChannel: g?.channel_id || null,
-    lock: !!p.lock, dm, pingAll: row ? !!row.ping_all : true, allRole: p.all_role_id || null, staffRole: p.staff_role_id || null,
+    lock: !!p.lock, dm, dmSetting: row ? !!row.dm : true, serverDmsOff: !!g?.dms_off, pingsOff: !!g?.pings_off, pingAll: row ? !!row.ping_all : true, allRole: p.all_role_id || null, staffRole: p.staff_role_id || null,
     allEmoji, dmEmoji, madeChannel: p.made_channel_id || null, cap,
     pickerChannel: p.picker_channel_id || null, pinned: !!p.message_id && p.pinned_id === p.message_id, pinNote: p.pin_note || null,
     shared: !!(p.message_id && p.channel_id && posts.has(p.channel_id)),
@@ -262,13 +263,15 @@ async function later(io, cfg, uid, { tries, first, reactions, why, role = null, 
 // then their roles and reactions follow; the mark goes once Discord matches. save = the picks statement (null: the
 // picks didn't change); tidy = their reactions that may no longer match (each checked against the picks first).
 // → { given, taken, failed, left, heal (when the next try is due, null = nothing left to do), gone? }
-async function follow(io, cfg, uid, picks, { save = null, roles = null, tidy = [], withRoles = true, old, log = true, budget = ioBudget(io) } = {}) {
+// quiet (round 2): the member turned "Pings here" off: their picks are kept (reactions follow them as usual) but
+// they hold none of the picker's roles, so role pings don't reach them
+async function follow(io, cfg, uid, picks, { save = null, roles = null, tidy = [], withRoles = true, old, log = true, budget = ioBudget(io), quiet = false } = {}) {
   const { env } = io, now = io.now();
   if (old === undefined) old = await getHeal(env, cfg.gid, uid);
   const pending = uniqueEmoji([...parse(old?.reactions, []), ...tidy.map(textOf)]).filter((e) => !keeps(cfg, picks, e));
   const first = old?.first_at ?? now;
   await env.DB.batch([...(save ? [save] : []), healStmt(env, cfg.gid, uid, { reactions: pending, tries: old?.tries || 0, next: old ? Math.min(old.next_at, now + HEAL_GUARD) : now + HEAL_GUARD, first, error: old?.error || null })]);
-  const rr = withRoles ? await reconcileRoles(io, cfg, uid, picks, { roles, budget }) : { ok: true, given: [], taken: [], failed: [] };
+  const rr = withRoles ? await reconcileRoles(io, cfg, uid, quiet ? new Set() : picks, { roles, budget }) : { ok: true, given: [], taken: [], failed: [] };
   if (log && rr.failed.length) await roleProblem(io, cfg, uid, rr.failed);
   const left = rr.gone ? [] : await removeReactions(io, cfg, uid, pending);
   if (rr.gone || (!rr.failed.length && !left.length)) { await unhealStmt(env, cfg.gid, uid).run(); return { ...rr, left: [], heal: null }; }
@@ -301,7 +304,7 @@ async function syncDm(io, cfg, uid, picks, row, on) {
     for (const id of add) {
       if (already.has(id) || muted.has(id)) continue; // they follow it themselves: not the picker's
       if (BY_ID.has(id)) await ensureCatalogSource(io.env, id, io.now());
-      st.push(io.env.DB.prepare('INSERT OR IGNORE INTO dm_subs (user_id, source_id, created_at) SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM sources WHERE id = ?2)').bind(uid, id, io.now()));
+      st.push(io.env.DB.prepare('INSERT OR IGNORE INTO dm_subs (user_id, source_id, created_at, via_server) SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM sources WHERE id = ?2)').bind(uid, id, io.now(), cfg.gid)); // round 2: from this server
       keep.push(id);
     }
   }
@@ -315,8 +318,9 @@ async function syncDm(io, cfg, uid, picks, row, on) {
 export const helloText = (cfg, names) => `📩 **PatchPing will DM you** the updates of the games you pick on the game picker (now: ${safe(names)}).\nDon't want DMs? Press **Stop these DMs** below (it works for every server), or remove the ${emojiShow(cfg.dmEmoji)} reaction. Change your games any time with \`/mysettings\`.`;
 async function dmHello(io, cfg, uid, picks) {
   const names = picks.has(ALL) ? 'every game on the picker' : cfg.games.filter((x) => picks.has(x.id)).map((x) => x.short || x.name).join(', ') || 'the games you pick next';
-  const s = await sendDm(io.env, io.dc, uid, { content: helloText(cfg, names), allowed_mentions: { parse: [] } });
+  const s = await sendDm(io.env, io.dc, uid, { content: helloText(cfg, names), allowed_mentions: { parse: [] } }, { server: cfg.gid });
   if (s.off) return { ok: false, off: true, why: 'they turned PatchPing DMs off' };
+  if (s.serverOff) return { ok: false, serverOff: true, why: "the server's DMs are off" };
   const r = s.res;
   if (!s.ok) return { ok: false, closed: r.code === CANNOT_DM || r.status === 403, why: explain(r) };
   await io.env.DB.prepare('INSERT INTO dm_users (user_id, dm_channel_id, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (user_id) DO UPDATE SET dm_channel_id = ?2, blocked_at = NULL').bind(uid, s.channel, io.now()).run();
@@ -360,7 +364,7 @@ export async function onReaction(io, cfg, ev) {
   // sure they hold it), the reactions that no longer match removed
   const dmGames = row?.dm ? await syncDm(io, cfg, ev.user, next, row, true) : undefined;
   const save = picksStmt(env, cfg.gid, ev.user, row, { picks: next, dm: !!row?.dm, dmGames, firstAt: row?.first_at ?? now, name: ev.name }, now);
-  const r = await follow(io, cfg, ev.user, next, { save, roles: ev.add ? ev.roles ?? null : null, tidy });
+  const r = await follow(io, cfg, ev.user, next, { save, roles: ev.add ? ev.roles ?? null : null, tidy, quiet: !!row?.pings_off });
   return { picks: [...next], add: r.given, remove: r.taken, silly, tidied: tidy.length, failed: r.failed, heal: r.heal };
 }
 
@@ -380,6 +384,7 @@ export async function setDmFor(io, cfg, uid, on, { name = null } = {}) {
   const picks = readPicks(row);
   if (on) {
     if (await dmsOff(env, uid)) return { ok: false, off: true, why: 'they turned PatchPing DMs off' }; // "Stop these DMs" wins
+    if (cfg.serverDmsOff) return { ok: false, serverOff: true, why: "the server's staff turned DMs from this server off" }; // round 2
     let ok = { ok: true };
     if (await cooldown(env, `pdm:${cfg.gid}:${uid}`, DM_GAP, now)) ok = await dmHello(io, cfg, uid, picks);
     else { const u = await env.DB.prepare('SELECT blocked_at, dm_channel_id FROM dm_users WHERE user_id = ?1').bind(uid).first(); if (!u?.dm_channel_id || u.blocked_at) ok = { ok: false, closed: true, why: 'DMs closed' }; }
@@ -391,6 +396,26 @@ export async function setDmFor(io, cfg, uid, on, { name = null } = {}) {
   const dmGames = await syncDm(io, cfg, uid, picks, row, on);
   await savePicks(env, cfg.gid, uid, row, { picks, dm: on, dmGames, firstAt: row?.first_at ?? null, name, by: row?.by_staff || null }, now);
   return { ok: true, games: dmGames };
+}
+
+// ---- round 2: a member's own "Pings here" switch (/mysettings in a server, or /mysettings pings:on|off).
+// off = the picker's roles are taken from them in ONE call (role pings don't reach them), their picks are kept;
+// on = the roles of their picks come back in ONE call. Not bound by the lock: picks don't change, and it's their own
+// notifications. A member who holds picker roles but has no saved picks (an admin gave them by hand) gets picks from
+// those roles first (derivePicks), so "on" gives the same roles back. A change Discord didn't take (429 for too long)
+// stays marked "to fix" and the heal pass finishes it (it reads pings_off too).
+// roles = the roles they hold now (an interaction carries them; null = Discord is asked)
+// → { ok, off, picks, given, taken, failed, heal }
+export async function setPingsFor(io, cfg, uid, off, { roles = null, name = null } = {}) {
+  const { env } = io, now = io.now();
+  const row = await getPicks(env, cfg.gid, uid);
+  let picks = readPicks(row);
+  if (off && Array.isArray(roles)) picks = derivePicks(cfg, picks, roles.map(String));
+  const save = env.DB.prepare(`INSERT INTO panel_picks (guild_id, user_id, name, picks, pings_off, first_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+    ON CONFLICT (guild_id, user_id) DO UPDATE SET name = COALESCE(?3, name), picks = ?4, pings_off = ?5, updated_at = ?7`)
+    .bind(cfg.gid, uid, name ? clip(name, 80) : null, JSON.stringify([...picks]), off ? 1 : 0, row?.first_at ?? null, now);
+  const r = await follow(io, cfg, uid, picks, { save, roles, quiet: off });
+  return { ok: !r.failed.length, off, picks: [...picks], given: r.given, taken: r.taken, failed: r.failed, heal: r.heal };
 }
 
 // picks are final for this member now (the lock is on and their first pick is older than LOCK_GRACE)
@@ -408,7 +433,7 @@ export async function setPicks(io, cfg, uid, wanted, { by = null, name = null } 
   const dmGames = row?.dm ? await syncDm(io, cfg, uid, next, row, true) : undefined;
   const save = picksStmt(io.env, cfg.gid, uid, row, { picks: next, dm: !!row?.dm, dmGames, firstAt: row?.first_at ?? now, name, by }, now);
   const tidy = [...cfg.games.filter((x) => picks.has(x.id) && !next.has(x.id)).map((x) => x.emoji), ...(picks.has(ALL) && !next.has(ALL) ? [cfg.allEmoji] : [])];
-  const r = await follow(io, cfg, uid, next, { save, tidy });
+  const r = await follow(io, cfg, uid, next, { save, tidy, quiet: !!row?.pings_off });
   return { ok: true, picks: [...next], add: r.given, remove: r.taken, failed: r.failed, heal: r.heal };
 }
 
@@ -466,7 +491,7 @@ export async function healMember(io, cfg, uid) {
       picks = d; changed = true;
     }
   }
-  const r = await follow(io, cfg, uid, picks, { save, roles, withRoles: !!row, old: h, log: false, budget });
+  const r = await follow(io, cfg, uid, picks, { save, roles, withRoles: !!row, old: h, log: false, budget, quiet: !!row?.pings_off });
   return { ...r, picks: [...picks], changed };
 }
 
