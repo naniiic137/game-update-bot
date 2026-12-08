@@ -42,7 +42,8 @@ export function fakeDiscord() {
     positionCalls: [], pinCalls: [], // 06/12: the channels' order, pins
     clock: () => Date.now(),
     gone: new Set(), refuse: new Map(), kicked: new Set(), closedDms: new Set(), limits: [], down: false,
-    left: [], refuseLeave: false, // round 2: the servers PatchPing was asked to leave; true = Discord fails the leave
+    left: [], refuseLeave: false, deleted: [], failList: new Set(), // deleted: every DELETE of a channel or role (08/12); failList: GET channels/roles answers 500
+    // round 2: the servers PatchPing was asked to leave; true = Discord fails the leave
   };
   const channelGuild = (id) => Object.values(s.guilds).find((g) => g.channels.some((c) => c.id === id))?.id || null;
   let n = 900000000000000000n;
@@ -60,6 +61,8 @@ export function fakeDiscord() {
   };
   // a 429 the test asked for (s.limits: { kind, retry_after (s), reset? (s: x-ratelimit-reset-after, remaining 0) })
   const limited = (kind) => {
+    // s.flip429 = kind: every other call of that kind answers 429 (a short retry_after)
+    if (s.flip429 === kind && (s.flipN = (s.flipN || 0) + 1) % 2 === 1) return res(429, { message: 'You are being rate limited.', retry_after: 0.005, global: false });
     const i = s.limits.findIndex((x) => x.kind === kind);
     if (i < 0) return null;
     const l = s.limits.splice(i, 1)[0];
@@ -118,6 +121,27 @@ export function fakeDiscord() {
       const role = { id: String(++n), name: body.name, color: body.color || 0, mentionable: !!body.mentionable, hoist: !!body.hoist, permissions: body.permissions || '0', position: 1, managed: false };
       s.guilds[m[1]].roles.push(role);
       return res(200, role);
+    }
+    // 08/12: deleting what PatchPing made (leaving a server): s.noPerms 'deleteChannels' / 'deleteRoles' refuse,
+    // s.above roles are refused (above PatchPing's own), s.limits { kind: 'delete' } answers 429 once
+    if ((m = path.match(/^\/guilds\/(\d+)\/roles\/(\d+)$/)) && method === 'DELETE') {
+      const lim = limited('delete'); if (lim) return lim;
+      s.deleted.push({ kind: 'role', id: m[2], reason });
+      const list = s.guilds[m[1]]?.roles || [], i = list.findIndex((r) => r.id === m[2]);
+      if (i < 0) return res(404, { message: 'Unknown Role', code: 10011 });
+      if (s.noPerms.has('deleteRoles') || s.above.has(m[2]) || list[i].managed) return refused();
+      list.splice(i, 1);
+      for (const mem of Object.values(s.members[m[1]] || {})) { const k = mem.indexOf(m[2]); if (k >= 0) mem.splice(k, 1); }
+      return new Response(null, { status: 204 });
+    }
+    if ((m = path.match(/^\/channels\/(\d+)$/)) && method === 'DELETE') {
+      const lim = limited('delete'); if (lim) return lim;
+      s.deleted.push({ kind: 'channel', id: m[1], reason });
+      const g = channelGuild(m[1]);
+      if (!g || s.gone.has(m[1])) return res(404, { message: 'Unknown Channel', code: 10003 });
+      if (s.noPerms.has('deleteChannels')) return refused();
+      s.guilds[g].channels = s.guilds[g].channels.filter((c) => c.id !== m[1]);
+      return res(200, { id: m[1] });
     }
     if ((m = path.match(/^\/guilds\/(\d+)\/channels$/)) && method === 'POST') {
       if (s.noPerms.has('channels')) return refused();
@@ -232,6 +256,7 @@ export function fakeDiscord() {
     }
     if ((m = path.match(/^\/guilds\/(\d+)\/(channels|roles)$/)) && method === 'GET') {
       if (s.kicked.has(m[1]) || !s.guilds[m[1]]) return res(403, { message: 'Missing Access', code: 50001 });
+      if (s.failList.has(m[2])) return res(500, { message: 'Internal Server Error', code: 0 }); // 'channels' | 'roles'
       return res(200, s.guilds[m[1]][m[2]].filter((c) => !s.gone.has(c.id)));
     }
     if ((m = path.match(/^\/webhooks\/(\d+)\/([^/]+)\/messages\/@original$/)) && method === 'PATCH') {

@@ -33,7 +33,7 @@ export async function startDev({ port = 9251, host = '127.0.0.1' } = {}) {
   // the game picker: posted (it makes the roles), three members picked (one picked every game: on All games)
   await w.cmd('panel', []);
   const pick = await w.db.prepare('SELECT channel_id, message_id FROM panels').first();
-  const players = [['200000000000000021', 'Sam', ['🦙', '💣']], ['200000000000000022', 'Lina', ['🎯']], ['200000000000000023', 'Max', ['🦙', '🎯', '💣', '🎩', '⚒️', '⚔️', '🟥']]];
+  const players = [['200000000000000021', 'Sam', ['🦙', '💣']], ['200000000000000022', 'Lina', ['🎯']], ['200000000000000023', 'Max', ['🦙', '🎯', '💣', '🎩', '⚒️', '⚔️', '🟥']], [MEMBER, 'Member', ['💣']]]; // MEMBER: the personal page's person
   for (const [id, name, emojis] of players) {
     w.discord.members[G][id] = [];
     for (const e of emojis) {

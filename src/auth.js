@@ -17,7 +17,8 @@ import { siteOf, PERMS } from './site.js';
 import { makeLink } from './links.js';
 import { makeDiscord, API, UA } from './discord.js';
 import { getGuild, ensureGuild } from './store.js';
-import { leaveServer, KEEP_DAYS } from './server.js';
+import { leaveServer, leavePlanText, KEEP_DAYS } from './server.js';
+import { madePlan, cleanText } from './cleanup.js';
 
 export const SESSION_DAYS = 7;
 const COOKIE = 'pp_session', STATE = 'pp_oauth', STATE_MINUTES = 10, SCOPES = 'identify guilds';
@@ -80,8 +81,8 @@ export async function handleAuth(request, env, url) {
     const who = await signInWith(env, code, verifier, redirectUri(env, url));
     if (!who) return redirect('/servers?signin=failed', [clear]);
     const raw = random(32), now = Date.now();
-    await env.DB.prepare('INSERT INTO web_sessions (id, user_id, name, avatar, guilds, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)')
-      .bind(await sha256hex(raw), who.id, who.name, who.avatar, JSON.stringify(who.guilds), now, now + SESSION_DAYS * 86400000).run();
+    await env.DB.prepare('INSERT INTO web_sessions (id, user_id, name, avatar, guilds, member_guilds, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)')
+      .bind(await sha256hex(raw), who.id, who.name, who.avatar, JSON.stringify(who.guilds), JSON.stringify(who.all), now, now + SESSION_DAYS * 86400000).run();
     return redirect(next === 'me' ? '/me?from=signin' : '/servers', [clear, cookie(url, COOKIE, await sign(env, raw), SESSION_DAYS * 86400)]);
   }
   return new Response('Not found', { status: 404 });
@@ -98,12 +99,15 @@ async function signInWith(env, code, verifier, redirect_uri) {
   const auth = { authorization: `Bearer ${tok.access_token}` };
   const [me, guilds] = await Promise.all([call('/users/@me', { headers: auth }), call('/users/@me/guilds', { headers: auth })]);
   if (!me?.id || !/^\d{15,25}$/.test(me.id)) return null;
-  const mine = (Array.isArray(guilds) ? guilds : []).filter((g) => {
-    if (!/^\d{15,25}$/.test(String(g?.id))) return false;
+  const valid = (Array.isArray(guilds) ? guilds : []).filter((g) => /^\d{15,25}$/.test(String(g?.id)));
+  const brief = (g) => ({ id: g.id, name: String(g.name || 'Server').slice(0, 100), icon: /^(a_)?[0-9a-f]{32}$/.test(g.icon || '') ? g.icon : null });
+  const mine = valid.filter((g) => {
     if (g.owner) return true;
     try { return (BigInt(g.permissions || '0') & (PERMS.MANAGE_GUILD | PERMS.ADMINISTRATOR)) !== 0n; } catch { return false; }
-  }).slice(0, 200).map((g) => ({ id: g.id, name: String(g.name || 'Server').slice(0, 100), icon: /^(a_)?[0-9a-f]{32}$/.test(g.icon || '') ? g.icon : null }));
-  return { id: me.id, name: String(me.global_name || me.username || 'you').slice(0, 64), avatar: /^(a_)?[0-9a-f]{32}$/.test(me.avatar || '') ? me.avatar : null, guilds: mine };
+  }).slice(0, 200).map(brief);
+  // web round 3: every server they are in (their personal page lists the ones PatchPing is in, to pick their games)
+  const all = valid.slice(0, 200).map(brief);
+  return { id: me.id, name: String(me.global_name || me.username || 'you').slice(0, 64), avatar: /^(a_)?[0-9a-f]{32}$/.test(me.avatar || '') ? me.avatar : null, guilds: mine, all };
 }
 
 export async function sessionOf(request, env, now = Date.now()) {
@@ -112,8 +116,10 @@ export async function sessionOf(request, env, now = Date.now()) {
   if (!raw) return null;
   const row = await env.DB.prepare('SELECT * FROM web_sessions WHERE id = ?1').bind(await sha256hex(raw)).first();
   if (!row || row.expires_at <= now) return null;
-  let guilds = []; try { guilds = JSON.parse(row.guilds) || []; } catch { guilds = []; }
-  return { ...row, guilds, raw };
+  let guilds = [], memberGuilds = [];
+  try { guilds = JSON.parse(row.guilds) || []; } catch { guilds = []; }
+  try { memberGuilds = JSON.parse(row.member_guilds || '[]') || []; } catch { memberGuilds = []; }
+  return { ...row, guilds, memberGuilds, raw };
 }
 
 // does this person manage this server right now? (the bot asks Discord: the server's owner and roles, the member's roles)
@@ -163,14 +169,20 @@ export async function handleSession(request, env, url, p, method, body) {
   // happens). Only a server the person manages right now (Discord is asked again), where PatchPing is.
   if (p === '/api/session/leave') {
     const gid = String(body.guild || '');
+    // 08/12: { guild, preview: true } = what leaving would delete (the confirm shows it), nothing changes
+    if (body.preview === true) {
+      if (!s.guilds.some((g) => g.id === gid)) return json({ error: "You don't manage that server (sign out and in again if that changed)." }, 403);
+      const plan = await madePlan(env, gid);
+      return json({ plan: { channels: plan.channels.map((c) => c.name), roles: plan.roles.length, picker: !!plan.picker, unsure: plan.unsure }, text: leavePlanText(plan).replace(/\*\*/g, '').replace(/`/g, '') });
+    }
     if (body.confirm !== true) return json({ error: 'Confirm first: PatchPing only leaves after you confirm.', code: 'confirm' }, 400);
     if (!s.guilds.some((g) => g.id === gid)) return json({ error: "You don't manage that server (sign out and in again if that changed)." }, 403);
     const live = await managesNow(env, gid, s.user_id);
     if (!live.ok && live.why === 'bot') return json({ error: "PatchPing isn't in that server.", code: 'gone' }, 409);
     if (!live.ok) return json({ error: "Discord says you can't manage that server (Manage Server or Administrator is needed)." }, 403);
     const r = await leaveServer(env, makeDiscord(env), gid, { by: s.user_id });
-    if (!r.ok) return json({ error: `PatchPing couldn't leave: ${r.error}. Nothing changed.` }, 502);
-    return json({ ok: true, until: r.until, days: KEEP_DAYS });
+    if (!r.ok) return json({ error: `PatchPing couldn't leave: ${r.error}. ${r.clean ? cleanText(r.clean) || 'Nothing changed.' : 'Nothing changed.'}`, clean: r.clean || null, ...(r.more ? { code: 'more' } : {}) }, r.more ? 409 : 502);
+    return json({ ok: true, until: r.until, days: KEEP_DAYS, clean: r.clean || null, text: r.clean ? cleanText(r.clean) : '' });
   }
   if (p === '/api/session/open') {
     const gid = String(body.guild || '');

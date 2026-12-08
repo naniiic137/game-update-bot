@@ -3,19 +3,23 @@
 // scrolling, every picture loads (none broken), the colours really change with the theme, on the catalogue every
 // game shows its real icon and artwork, and on the dashboard a switch really saves and a game's sheet opens.
 // Saves a screenshot of each into the folder given (default: <temp>/gub-shots).
-// Uses an installed Chrome through its DevTools protocol (no npm package). Everything stops after 8 minutes at most.
+// Web round 3 (08/12): the dashboard and the personal page are visited section by section (each one: no sideways
+// scroll, nothing off the edge, no tiny tap targets, a screenshot), and their new controls are pressed (a test post,
+// a quick switch, the leave confirm (cancelled), a member picking a game, DMs off and on).
+// Uses an installed Chrome through its DevTools protocol (no npm package). Everything stops after 10 minutes at most.
 //   node scripts/check-site.mjs [screenshots folder]      (ports: CHECK_PORT, default 9251; CHECK_DEBUG_PORT, default 9801)
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { startDev } from './dev.mjs';
 
-const OUT = process.argv[2] || join(tmpdir(), 'gub-shots');
+// always an absolute folder: Chrome shows an error window when its --user-data-dir is relative
+const OUT = resolve(process.argv[2] || join(tmpdir(), 'gub-shots'));
 const PORT = Number(process.env.CHECK_PORT) || 9251, DEBUG_PORT = Number(process.env.CHECK_DEBUG_PORT) || 9801;
 const CHROME = [process.env.CHROME_PATH, 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find((p) => p && existsSync(p));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const LIMIT = setTimeout(() => { console.error('check-site: time limit (8 min) reached'); cleanup().finally(() => process.exit(2)); }, 8 * 60000);
+const LIMIT = setTimeout(() => { console.error('check-site: time limit (10 min) reached'); cleanup().finally(() => process.exit(2)); }, 10 * 60000);
 
 let chrome = null, dev = null;
 const profile = join(OUT, '.chrome-profile');
@@ -72,7 +76,7 @@ try {
 
   const pages = [['home', '/'], ['games', '/games'], ['manage', dev.links.manage.replace(dev.url, '')], ['me', dev.links.me.replace(dev.url, '')], ['servers', '/servers']];
   const bgs = {};
-  let images = 0;
+  let images = 0, sections = 0;
   for (const [name, path] of pages) {
     if (name === 'servers') { // signed in as the owner from here on
       const [k, v] = dev.links.session.split('=');
@@ -88,6 +92,27 @@ try {
         await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
         await send('Page.navigate', { url: dev.url + path });
         if (!(await waitReady())) problems.push(`${tag}: the page never finished loading its data`);
+        // web round 3: the dashboard and the personal page show one section at a time: visit each one (its own
+        // screenshot; no sideways scroll; text off the edge; no error), which also draws them all for the counts below
+        const secs = await evaluate("[...document.querySelectorAll('.side [data-sec]')].map((b) => b.dataset.sec)");
+        for (const sec of secs) {
+          const s = await evaluate(`(async () => {
+            document.querySelector('.side [data-sec="${sec}"]').click();
+            for (let n = 0; n < 40; n++) { await new Promise((r) => setTimeout(r, 75)); const p = document.getElementById('sec-${sec}'); if (p && !p.hidden && !p.querySelector('.skel')) break; }
+            const p = document.getElementById('sec-${sec}');
+            const vis = [...p.querySelectorAll('h1, h2, h3, p, .btn, .ctl, .kcard, .tile')].filter((e) => e.offsetParent);
+            return { shown: !p.hidden, items: p.children.length, sw: document.documentElement.scrollWidth, w: innerWidth,
+              gutter: Math.min(...vis.map((e) => e.getBoundingClientRect().left)), right: Math.max(...vis.map((e) => e.getBoundingClientRect().right)),
+              small: [...p.querySelectorAll('button, select, a.btn, [role=switch]')].filter((e) => e.offsetParent && !e.closest('.side') && e.getBoundingClientRect().height < 26).map((e) => e.textContent.trim() || e.getAttribute('aria-label')).slice(0, 3) };
+          })()`);
+          if (!s.shown || !s.items) problems.push(`${tag} ${sec}: the section did not show`);
+          if (s.sw > s.w) problems.push(`${tag} ${sec}: scrolls sideways (${s.sw} > ${s.w})`);
+          if (s.gutter < 12 || s.right > s.w - 8) problems.push(`${tag} ${sec}: something touches the edge (left ${s.gutter}, right ${s.right} of ${s.w})`);
+          if (s.small.length) problems.push(`${tag} ${sec}: controls under 28 px tall: ${s.small.join(', ')}`);
+          sections++;
+          await shot(`${tag}-${sec}`, true, width);
+        }
+        if (secs.length) await evaluate(`document.querySelector('.side [data-sec="${secs[0]}"]').click()`);
         const img = await evaluate(BROKEN);
         images += img.total;
         for (const b of img.broken) problems.push(`${tag}: a picture did not load: ${b}`);
@@ -121,6 +146,7 @@ try {
     await waitReady();
     if (game === 'minecraft') {
       const flip = await evaluate(`(async () => {
+        document.querySelector('[data-sec=games]').click();
         const tile = document.querySelector('.tile[data-game="minecraft"]'); const sw = tile.querySelector('[role=switch]');
         const before = sw.getAttribute('aria-checked'); sw.click();
         for (let n = 0; n < 40 && sw.getAttribute('aria-busy'); n++) await new Promise((r) => setTimeout(r, 50));
@@ -132,6 +158,7 @@ try {
       console.log(`dashboard switch: ${flip.before} -> ${flip.after}, saved ${flip.saved}`);
       // the game picker's Lock switch really saves (and the section redraws with it on)
       const lock = await evaluate(`(async () => {
+        document.querySelector('[data-sec=picker]').click();
         const sw = document.querySelector('#picker .opt-row [role=switch]'); const before = sw.getAttribute('aria-checked'); sw.click();
         for (let n = 0; n < 60; n++) { await new Promise((r) => setTimeout(r, 50)); const now = document.querySelector('#picker .opt-row [role=switch]'); if (now !== sw && now.getAttribute('aria-checked') === 'true') break; }
         const t = sessionStorage.getItem('gub-manage');
@@ -143,17 +170,57 @@ try {
       // "Re-send all latest" (06/12): posts each game's last update again and says what it did
       const again = await evaluate(`(async () => {
         document.querySelector('.toast')?.remove(); // the lock's own toast
+        document.querySelector('[data-sec=latest]').click();
         const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Re-send all latest'); b.click();
         for (let n = 0; n < 60 && !document.querySelector('.toast'); n++) await new Promise((r) => setTimeout(r, 50));
         const t = document.querySelector('.toast');
-        return { text: t?.textContent || null, bad: !!t?.classList.contains('bad') };
+        return { text: t?.querySelector('.toast-text')?.textContent || null, bad: !!t?.classList.contains('bad'), status: document.querySelector('#sec-latest .status')?.className };
       })()`);
-      if (!again.text || again.bad || !/^Re-sent \d+ updates?, marked as old: /.test(again.text)) problems.push('re-send all latest: ' + JSON.stringify(again));
+      if (!again.text || again.bad || !/^Re-sent \d+ updates?, marked as old: /.test(again.text) || !/ok/.test(again.status)) problems.push('re-send all latest: ' + JSON.stringify(again));
       console.log(`re-send all latest: ${again.text}`);
       await sleep(200);
-      await shot('manage-390-light-picker-locked', false);
+      await shot('manage-390-light-latest-resent', false);
+      // web round 3: the Test section posts a test and says so under the button; Overview's quick switch saves
+      const tst = await evaluate(`(async () => {
+        document.querySelector('[data-sec=test]').click();
+        const b = [...document.querySelectorAll('#sec-test button')].find((x) => x.textContent.trim() === 'Send a test post'); b.click();
+        const st = b.closest('.panel-body').querySelector('.status');
+        for (let n = 0; n < 60 && !/ok|bad/.test(st.className); n++) await new Promise((r) => setTimeout(r, 50));
+        return { cls: st.className, text: st.textContent };
+      })()`);
+      if (!/ok/.test(tst.cls) || !/^Test posted in #/.test(tst.text)) problems.push('test post: ' + JSON.stringify(tst));
+      console.log(`test post: ${tst.text}`);
+      await sleep(150); await shot('manage-390-light-test-sent', false);
+      const quick = await evaluate(`(async () => {
+        document.querySelector('[data-sec=overview]').click();
+        const row = document.querySelector('#sec-overview [data-switch="dms"]'); const sw = row.querySelector('[role=switch]'); sw.click();
+        const st = row.querySelector('.status');
+        for (let n = 0; n < 60 && !/ok|bad/.test(st.className); n++) await new Promise((r) => setTimeout(r, 50));
+        const t = sessionStorage.getItem('gub-manage');
+        const saved = (await (await fetch('/api/manage', { headers: { authorization: 'Bearer ' + t } })).json()).server.dms;
+        document.querySelector('[data-sec=dms]').click(); // the DMs section shows it off too (drawn again)
+        const there = document.querySelector('#sec-dms [data-switch="dms"] [role=switch]').getAttribute('aria-checked');
+        document.querySelector('[data-sec=overview]').click(); sw.click();
+        for (let n = 0; n < 40 && sw.getAttribute('aria-busy'); n++) await new Promise((r) => setTimeout(r, 50));
+        return { cls: st.className, saved, there };
+      })()`);
+      if (!/ok/.test(quick.cls) || quick.saved !== false || quick.there !== 'false') problems.push('overview quick switch: ' + JSON.stringify(quick));
+      // the Danger zone: Leave shows exactly what it would delete, Cancel leaves everything as it is
+      const dz = await evaluate(`(async () => {
+        document.querySelector('[data-sec=danger]').click();
+        document.querySelector('#sec-danger [data-leave]').click();
+        for (let n = 0; n < 60 && !document.querySelector('#sec-danger .confirm'); n++) await new Promise((r) => setTimeout(r, 50));
+        const c = document.querySelector('#sec-danger .confirm');
+        return c ? { text: c.textContent, items: c.querySelectorAll('.confirm-list li').length, yes: c.querySelector('[data-confirm]')?.textContent, sw: document.documentElement.scrollWidth, w: innerWidth } : null;
+      })()`);
+      if (!dz || !/deletes/.test(dz.text) || !/kept 30 days/.test(dz.text) || dz.items < 1 || dz.yes !== 'Delete these and leave' || dz.sw > dz.w) problems.push('danger zone leave confirm: ' + JSON.stringify(dz));
+      console.log(`danger zone: ${dz?.items} things listed before leaving`);
+      await sleep(150); await shot('manage-390-light-leave-confirm', false);
+      await evaluate("document.querySelector('#sec-danger [data-cancel]')?.click()");
+      if (dev.world.discord.left.length) problems.push('the dashboard left a server without being asked');
     }
     const sheet = await evaluate(`(async () => {
+      document.querySelector('[data-sec=games]').click();
       document.querySelector('.tile[data-game="${game}"] .tile-main').click();
       await new Promise((r) => setTimeout(r, 400));
       const d = document.querySelector('dialog.sheet[open]');
@@ -187,6 +254,7 @@ try {
 
     await set(dev.links.manage);
     const sw = await evaluate(`(async () => {
+      document.querySelector('[data-sec=channel]').click();
       const box = document.querySelector('#server-switches'); if (!box) return null;
       box.scrollIntoView();
       const pings = box.querySelector('[data-switch="pings"] [role=switch]'); const before = pings.getAttribute('aria-checked'); pings.click();
@@ -203,13 +271,55 @@ try {
     await set(dev.url + '/servers');
     const lv = await evaluate(`(async () => {
       const b = document.querySelector('[data-leave]'); if (!b) return null;
-      b.click(); await new Promise((r) => setTimeout(r, 100));
+      b.click();
+      for (let n = 0; n < 60 && !document.querySelector('[data-confirm-leave]'); n++) await new Promise((r) => setTimeout(r, 50));
       const box = document.querySelector('.leave-box'); box?.scrollIntoView({ block: 'center' });
-      return { box: !!box, text: box?.textContent || '', yes: !!document.querySelector('[data-confirm-leave]'), sw: document.documentElement.scrollWidth, w: innerWidth };
+      return { box: !!box, text: box?.textContent || '', items: box?.querySelectorAll('li').length || 0, yes: !!document.querySelector('[data-confirm-leave]'), sw: document.documentElement.scrollWidth, w: innerWidth };
     })()`);
-    if (!lv || !lv.box || !lv.yes || !/kept 30 days/.test(lv.text) || lv.sw > lv.w) problems.push(`leave confirm ${width}: ` + JSON.stringify(lv));
+    if (!lv || !lv.box || !lv.yes || !/kept 30 days/.test(lv.text) || !/deletes/.test(lv.text) || lv.items < 1 || lv.sw > lv.w) problems.push(`leave confirm ${width}: ` + JSON.stringify(lv));
     await sleep(150); await shot(`servers-${width}-leave-confirm`, false);
     await evaluate("[...document.querySelectorAll('.leave-box button')].find((b) => b.textContent === 'Cancel')?.click()");
+  }
+
+  // ---- web round 3: the personal page: pick a game in a server (roles follow), Ping me here, DMs on/off
+  for (const [width, scheme] of [[390, 'dark'], [1280, 'light']]) {
+    await send('Page.navigate', { url: 'about:blank' }); await sleep(100);
+    await send('Emulation.setDeviceMetricsOverride', { width, height: width > 500 ? 900 : 844, deviceScaleFactor: 1, mobile: width < 500 });
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+    await send('Page.navigate', { url: dev.links.me }); await waitReady();
+    const mine = await evaluate(`(async () => {
+      document.querySelector('[data-sec=servers]').click();
+      let card = null;
+      for (let n = 0; n < 80; n++) { card = document.querySelector('.mserver .pick-chips'); if (card) break; await new Promise((r) => setTimeout(r, 50)); }
+      if (!card) return null;
+      const box = card.closest('.mserver'), gid = box.dataset.server;
+      const chip = [...card.querySelectorAll('.pick-chip')].find((c) => c.getAttribute('aria-pressed') === 'false' && /VALORANT/.test(c.textContent));
+      const was = chip?.getAttribute('aria-pressed');
+      await new Promise((r) => setTimeout(r, 2100)); // the 2 s wait between a member's changes (the run before undid one)
+      chip.click();
+      for (let n = 0; n < 80; n++) { await new Promise((r) => setTimeout(r, 50)); const c = [...document.querySelectorAll('.mserver .pick-chip')].find((x) => /VALORANT/.test(x.textContent)); if (c && c.getAttribute('aria-pressed') === 'true') break; }
+      const t = sessionStorage.getItem('gub-me');
+      const picks = (await (await fetch('/api/me/server?g=' + gid, { headers: { authorization: 'Bearer ' + t } })).json()).server.picks;
+      // undo, so the second run starts the same (a short wait between changes is part of the rules)
+      await new Promise((r) => setTimeout(r, 2100));
+      [...document.querySelectorAll('.mserver .pick-chip')].find((x) => /VALORANT/.test(x.textContent)).click();
+      for (let n = 0; n < 80; n++) { await new Promise((r) => setTimeout(r, 50)); const c = [...document.querySelectorAll('.mserver .pick-chip')].find((x) => /VALORANT/.test(x.textContent)); if (c && c.getAttribute('aria-pressed') === 'false' && !c.disabled) break; }
+      const ping = document.querySelector('.mserver [data-ctl="pings"] [role=switch]');
+      return { chips: card.querySelectorAll('.pick-chip').length, was, picks, ping: !!ping, sw: document.documentElement.scrollWidth, w: innerWidth };
+    })()`);
+    if (!mine || mine.chips < 4 || mine.was !== 'false' || !mine.picks.includes('valorant') || !mine.ping || mine.sw > mine.w) problems.push(`personal page servers ${width}: ` + JSON.stringify(mine));
+    console.log(`personal page ${width}: ${mine?.chips} games to pick, picked ${JSON.stringify(mine?.picks)}`);
+    await sleep(200); await shot(`me-${width}-${scheme}-servers-picked`, false);
+    const dms = await evaluate(`(async () => {
+      document.querySelector('[data-sec=dms]').click();
+      const row = document.querySelector('#sec-dms [data-ctl="dms"]'), sw = row.querySelector('[role=switch]'), st = row.querySelector('.status');
+      sw.click(); for (let n = 0; n < 60 && !/ok|bad/.test(st.className); n++) await new Promise((r) => setTimeout(r, 50));
+      const first = st.textContent;
+      await new Promise((r) => setTimeout(r, 100));
+      sw.click(); for (let n = 0; n < 60 && sw.getAttribute('aria-busy'); n++) await new Promise((r) => setTimeout(r, 50));
+      return { first, now: sw.getAttribute('aria-checked') };
+    })()`);
+    if (!/DMs are off/.test(dms.first) || dms.now !== 'true') problems.push(`personal page DMs ${width}: ` + JSON.stringify(dms));
   }
 
   // the theme toggle
@@ -218,7 +328,7 @@ try {
   await sleep(200);
   const after = await evaluate('getComputedStyle(document.body).backgroundColor');
   if (before === after) problems.push(`theme toggle: the page stays ${before}`);
-  console.log(`theme toggle: body ${before} -> ${after}; ${images} pictures checked`);
+  console.log(`theme toggle: body ${before} -> ${after}; ${images} pictures checked; ${sections} dashboard / personal page sections looked at`);
 } catch (e) {
   problems.push('check failed: ' + (e?.stack || e));
 } finally {

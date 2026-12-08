@@ -170,8 +170,8 @@ let toastTimer = null;
 export function toast(text, bad = false) {
   let t = $('.toast');
   if (!t) { t = h('div.toast', { role: 'status', 'aria-live': 'polite' }); document.body.append(t); }
-  t.className = 'toast' + (bad ? ' bad' : '');
-  t.textContent = text;
+  t.className = 'toast' + (bad ? ' bad' : ' good');
+  t.replaceChildren(h('span.toast-ico', { 'aria-hidden': 'true' }, bad ? '!' : '✓'), h('span.toast-text', {}, text));
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.remove(), 4200);
 }
@@ -202,4 +202,91 @@ export function showError(root, e, again) {
     again ? h('p.small.muted', {}, again) : null,
     h('div.btn-row', {}, h('a.btn.btn-ghost', { href: '/' }, 'Home page'), h('a.btn.btn-primary.hidden', { href: '/servers', 'data-if-signin': '' }, 'Your servers')))));
   session().then((s) => { if (s.enabled) $$('[data-if-signin]', root).forEach((x) => x.classList.remove('hidden')); });
+}
+
+// ---- web round 3 (08/12): the app shell, inline "Saved ✓" feedback, skeletons, confirms
+const NAV_ICONS = {
+  overview: ['M3 12l9-8 9 8', 'M5 10v10h14V10'], games: ['M6 11h4M8 9v4', 'M15 12h.01M18 10h.01', 'M17.3 5H6.7a4 4 0 0 0-4 3.6L2 15a3 3 0 0 0 5.4 2L9 15h6l1.6 2a3 3 0 0 0 5.4-2l-.7-6.4A4 4 0 0 0 17.3 5z'],
+  channel: ['M4 9h16', 'M4 15h16', 'M10 3 8 21', 'M16 3l-2 18'], picker: ['M9 11l3 3L22 4', 'M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11'],
+  dms: ['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'], latest: ['M3 12a9 9 0 1 0 3-6.7L3 8', 'M3 3v5h5', 'M12 7v5l3 2'],
+  test: ['M9 3h6', 'M10 3v6L4.5 19a1.5 1.5 0 0 0 1.3 2h12.4a1.5 1.5 0 0 0 1.3-2L14 9V3'], members: ['M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2', 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8', 'M23 21v-2a4 4 0 0 0-3-3.9', 'M16 3.1a4 4 0 0 1 0 7.8'],
+  danger: ['M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z', 'M12 9v4', 'M12 17h.01'],
+  servers: ['M4 5h16v5H4z', 'M4 14h16v5H4z', 'M8 7.5h.01', 'M8 16.5h.01'], mute: ['M11 5 6 9H2v6h4l5 4V5z', 'M23 9l-6 6', 'M17 9l6 6'],
+  bell: ['M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9', 'M13.7 21a2 2 0 0 1-3.4 0'],
+  check: ['M20 6 9 17l-5-5'], x: ['M18 6 6 18', 'M6 6l12 12'],
+};
+export const navIcon = (k) => svg(NAV_ICONS[k] || NAV_ICONS.overview);
+
+// a line under a control that says what happened: "Saving…", "Saved ✓", or the error in plain words
+export function statusEl() {
+  const el = h('span.status', { role: 'status', 'aria-live': 'polite' });
+  let t = null;
+  el.set = (state, text = '') => {
+    clearTimeout(t);
+    el.className = 'status' + (state ? ' ' + state : '');
+    el.replaceChildren(...(state === 'ok' ? [navIcon('check')] : state === 'bad' ? [navIcon('x')] : []), text);
+    if (state === 'ok') t = setTimeout(() => { el.className = 'status'; el.replaceChildren(); }, 5000);
+  };
+  return el;
+}
+// run fn with the status line: busy, then ✓ ok text, or the error in plain words. Errors are thrown on.
+export async function saving(st, fn, okText = 'Saved') {
+  st?.set('busy', 'Saving…');
+  try { const r = await fn(); st?.set('ok', typeof okText === 'function' ? okText(r) : okText); return r; }
+  catch (e) { st?.set('bad', e.message); throw e; }
+}
+// a row: label, one line of help, the status line, and the control on the right
+export function ctlRow(label, help, control, st = null, attrs = {}) {
+  return h('div.ctl', attrs, h('div.ctl-text', {}, h('div.ctl-name', {}, label), help ? h('p.hint', {}, help) : null, st), control ? h('div.ctl-ctl', {}, control) : null);
+}
+export function skeleton(lines = 3) {
+  return h('div.skel', { 'aria-hidden': 'true' }, ...Array.from({ length: lines }, (_, n) => h('div.skel-line', { style: `width:${[92, 70, 84, 60, 76][n % 5]}%` })));
+}
+// a confirm right in the page (no browser popup): nothing happens until "yes" is pressed. onYes(box) → Promise
+export function confirmBox({ title, text, list = [], yes = 'Yes', danger = true, onYes, onNo }) {
+  const yb = h('button.btn.btn-small' + (danger ? '.btn-danger-solid' : '.btn-primary'), { type: 'button', 'data-confirm': '' }, yes);
+  const nb = h('button.btn.btn-ghost.btn-small', { type: 'button', 'data-cancel': '' }, 'Cancel');
+  const st = statusEl();
+  const box = h('div.confirm', { role: 'alertdialog', 'aria-label': title || yes },
+    title ? h('b', {}, title) : null, text ? h('p', {}, text) : null, list.length ? h('ul.confirm-list', {}, ...list.map((x) => h('li', {}, x))) : null, h('div.btn-row', {}, yb, nb), st);
+  nb.addEventListener('click', () => { box.remove(); onNo?.(); });
+  yb.addEventListener('click', async () => { yb.disabled = nb.disabled = true; try { await saving(st, () => onYes(box), 'Done'); } catch (e) { yb.disabled = nb.disabled = false; } });
+  setTimeout(() => nb.focus({ preventScroll: true }), 0);
+  return box;
+}
+// the dashboard shell: a side menu (a tab bar on phones) and one section at a time. sections: [[id, label, icon,
+// build()]]; build() runs when the section is first shown, and again after markDirty(id).
+export function appShell(sections, { start, head, onShow } = {}) {
+  const nav = h('nav.side', { 'aria-label': 'Sections' });
+  const main = h('div.dash-main');
+  const panes = new Map(), dirty = new Set(sections.map(([id]) => id)), buttons = new Map();
+  let current = null;
+  for (const [id, label, icon] of sections) {
+    const b = h('button.side-btn', { type: 'button', 'data-sec': id, 'aria-controls': 'sec-' + id }, navIcon(icon), h('span', {}, label));
+    b.addEventListener('click', () => show(id, true));
+    buttons.set(id, b); nav.append(b);
+    panes.set(id, h('section.sec', { id: 'sec-' + id, 'aria-label': label, hidden: true, tabindex: '-1' }));
+  }
+  const draw = (id) => { const s = sections.find((x) => x[0] === id); panes.get(id).replaceChildren(...[].concat(s[3]()).filter(Boolean)); dirty.delete(id); };
+  function show(id, focus = false) {
+    if (!panes.has(id)) id = sections[0][0];
+    if (dirty.has(id)) draw(id);
+    for (const [k, p] of panes) p.hidden = k !== id;
+    for (const [k, b] of buttons) b.setAttribute('aria-current', k === id ? 'page' : 'false');
+    current = id;
+    try { history.replaceState(null, '', location.pathname + location.search + '#' + id); } catch (e) { /* fine */ }
+    const b = buttons.get(id);
+    if (nav.scrollWidth > nav.clientWidth) nav.scrollLeft = Math.max(0, b.offsetLeft - 16);
+    if (focus) { panes.get(id).focus({ preventScroll: true }); window.scrollTo({ top: 0 }); }
+    onShow?.(id);
+  }
+  const root = h('div.dash', {}, nav, main);
+  main.append(...[].concat(head || []), ...panes.values());
+  const fromHash = (location.hash || '').slice(1);
+  return {
+    root, show, start: () => show(panes.has(fromHash) ? fromHash : start || sections[0][0]), get current() { return current; },
+    // a change in one section: the others draw again when they are next shown (the one on screen stays as it is)
+    markDirty(ids = null) { for (const [id] of sections) if ((!ids || ids.includes(id)) && id !== current) dirty.add(id); },
+    redraw(id = current) { if (id) draw(id); },
+  };
 }
