@@ -11,10 +11,10 @@ const isEphemeral = (r) => r.json.type === 5 ? (r.json.data.flags & EPH) === EPH
 const content = (w, r) => (r.json.type === 5 ? w.lastEdit().content : r.json.data.content);
 
 describe('the command definition', () => {
-  test('one /updates command with its thirteen subcommands, usable in servers and DMs; /games for everyone', () => {
+  test('one /updates command with its fifteen subcommands, usable in servers and DMs; /games for everyone', () => {
     assert.equal(COMMAND.name, 'updates');
-    assert.deepEqual(COMMAND.options.map((o) => o.name), ['setup', 'games', 'add', 'channel', 'ping', 'test', 'latest', 'panel', 'picks', 'list', 'web', 'dm', 'help']);
-    assert.deepEqual(COMMANDS.map((c) => c.name), ['updates', 'games', 'mysettings']);
+    assert.deepEqual(COMMAND.options.map((o) => o.name), ['setup', 'games', 'add', 'channel', 'ping', 'test', 'latest', 'panel', 'picks', 'server', 'list', 'web', 'leave', 'dm', 'help']);
+    assert.deepEqual(COMMANDS.map((c) => c.name), ['updates', 'games', 'mysettings', 'help']);
     for (const c of COMMANDS.slice(1)) { // /games and (08/12) /mysettings: every member sees them, anywhere
       assert.equal(c.default_member_permissions, undefined, `/${c.name}: every member sees it`);
       assert.deepEqual(c.contexts, [0, 1, 2]);
@@ -23,7 +23,7 @@ describe('the command definition', () => {
     }
     assert.equal(COMMANDS[1].options, undefined, '/games: no options');
     const dms = COMMANDS[2].options; // /mysettings dms:on|off (optional)
-    assert.deepEqual(dms.map((o) => [o.name, o.type, !!o.required, o.choices.map((c) => c.value)]), [['dms', 3, false, ['on', 'off']]]);
+    assert.deepEqual(dms.map((o) => [o.name, o.type, !!o.required, o.choices.map((c) => c.value)]), [['dms', 3, false, ['on', 'off']], ['pings', 3, false, ['on', 'off']]]);
     assert.ok(dms[0].description.length <= 100);
     assert.deepEqual(COMMAND.options.find((s) => s.name === 'panel').options.map((o) => o.name), ['channel', 'lock', 'dm', 'ping_all', 'staff', 'repair', 'create']);
     assert.deepEqual(COMMAND.options.find((s) => s.name === 'setup').options.map((o) => o.name), ['channel', 'create', 'category']);

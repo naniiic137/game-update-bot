@@ -93,27 +93,9 @@
   </div></section>
 
   <section id="commands"><div class="wrap">
-    <div class="section-head"><span class="kicker">Commands</span><h2>One command: <code>/updates</code></h2><p>Answers are only visible to you. In a server, <code>/updates</code> is for admins (Manage Server or Administrator): members don't see it. A server owner can change that in Server Settings → Integrations → PatchPing; the settings still need Manage Server.</p></div>
-    <table class="cmds"><tbody>
-      <tr><td><code>/updates setup</code><span class="who-tag">Admins</span></td><td>Pick the channel where updates are posted (this channel by default).</td></tr>
-      <tr><td><code>/updates games</code><span class="who-tag">Admins</span></td><td>Turn games on or off with a menu.</td></tr>
-      <tr><td><code>/updates add</code><span class="who-tag">Admins</span></td><td>Add any Steam game (search by name) or an RSS / Atom feed.</td></tr>
-      <tr><td><code>/updates channel</code><span class="who-tag">Admins</span></td><td>Give one game its own channel.</td></tr>
-      <tr><td><code>/updates ping</code><span class="who-tag">Admins</span></td><td>Mention a role when a game updates.</td></tr>
-      <tr><td><code>/updates test</code><span class="who-tag">Admins · <code>where:dm</code> anyone in DMs</span></td><td>Send a test message. <code>ping:True</code> really mentions the game's role; <code>where:dm</code> sends you a test DM.</td></tr>
-      <tr><td><code>/updates web</code><span class="who-tag">Admins</span></td><td>A private 30-minute link to this server's dashboard.</td></tr>
-      <tr><td><code>/updates list</code><span class="who-tag">Admins</span></td><td>What this server follows, where it goes, and recent problems.</td></tr>
-      <tr><td><code>/updates dm</code><span class="who-tag">Anyone in DMs · admins in servers</span></td><td>Pick games to get in your DMs, with a private page to switch them.</td></tr>
-      <tr><td><code>/updates help</code><span class="who-tag">Anyone in DMs · admins in servers</span></td><td>A short guide.</td></tr>
-      <tr><td><code>/mysettings</code><span class="who-tag">Everyone</span></td><td>Your own settings: your games (add or remove), DMs on or off. Same as <code>/games</code>.</td></tr>
-    </tbody></table>
-    <div class="section-head" id="members" style="margin-top:32px"><span class="kicker">For members</span><h2>Your games, your DMs</h2>
-      <ul>
-        <li><b>Pick or change your games:</b> type <code>/mysettings</code> (in a server or in your DMs with PatchPing), or press <b>Pick my games</b> on the game picker. Add or remove games in the menu; your roles follow.</li>
-        <li><b>Too many DMs?</b> Every DM from PatchPing has a <b>Stop these DMs</b> button: one tap and nothing more comes, from any server. <b>Turn DMs back on</b> undoes it. <b>Mute</b> stops just one game.</li>
-        <li><b>All games</b> is one role that gets pinged for every game the server follows.</li>
-        <li>If the staff locked picks, ask a moderator to change your games. Turning DMs on or off always works.</li>
-      </ul></div>
+    <div class="section-head"><span class="kicker">Commands and settings</span><h2>What every command and switch does</h2><p>Answers are only visible to you. <b>Members</b> use <code>/mysettings</code> (their games, pings, DMs). <b>Staff</b> (Manage Server or Administrator) use <code>/updates</code>, which members never see. Type <code>/help</code> in Discord for this same guide.</p></div>
+    <div class="help-switch" id="help-switch"></div>
+    <div id="help"><p class="muted small">Loading the commands…</p></div>
   </div></section>
 </main>
 

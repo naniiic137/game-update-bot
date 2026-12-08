@@ -353,7 +353,7 @@ test('/updates help mentions the button and create:True, and stays under Discord
   const w = await world();
   const r = await w.cmd('help', [], { guild: null });
   assert.match(r.json.data.content, /Pick my games/);
-  assert.match(r.json.data.content, /`create:True` moves it to its own read-only channel at the top/);
+  assert.match(r.json.data.content, /`create:True` gives it its own channel at the top/); // round 2: words from src/help.js
   assert.ok(r.json.data.content.length <= 2000);
 });
 

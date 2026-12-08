@@ -3,6 +3,8 @@
 //   1. checks the person's "Stop these DMs" switch (dm_prefs.off): off = nothing is sent, from any server, ever;
 //   2. opens the DM channel (POST /users/@me/channels: no other file does that, tests/dm.test.js checks it);
 //   3. puts the buttons under the message: "Stop these DMs", "Change my games" and, for a game's update, "Mute <game>".
+//   4. (round 2) checks the server's "DMs from this server" switch (guilds.dms_off) when the DM comes from a server
+//      (opts.server): a DM from a server whose staff turned its DMs off is not sent.
 // Callers: the cron's update DMs (src/checker.js), /updates latest in DMs (src/latest.js), test DMs
 // (src/interactions.js sendTestDm, also the website's "Test my DMs"), the game picker's "DM me" hello (src/panel.js).
 // The buttons work in DMs (no server): src/interactions.js dmButton() handles custom_id "dm:...".
@@ -26,6 +28,16 @@ export async function setDmsOff(env, uid, off, now = Date.now()) {
   else st.push(env.DB.prepare('UPDATE dm_users SET blocked_at = NULL WHERE user_id = ?1').bind(uid)); // turning DMs on = try them again
   await env.DB.batch(st);
 }
+
+// ---- the server's switch (round 2): "DMs from this server: off" (or PatchPing left / was removed from it)
+export async function serverDmsOff(env, gid) {
+  if (!gid) return false;
+  const g = await env.DB.prepare('SELECT dms_off, removed_at FROM guilds WHERE id = ?1').bind(gid).first();
+  return !!(g?.dms_off || g?.removed_at);
+}
+// SQL: a DM game (dm_subs row `alias`) that came from a server whose DMs are off → true. Used by the cron's queueing
+// (src/checker.js), its outbox read and the gate below, so they all mean the same thing.
+export const viaServerOff = (alias = 'd') => `EXISTS (SELECT 1 FROM guilds vg WHERE vg.id = ${alias}.via_server AND (vg.dms_off = 1 OR vg.removed_at IS NOT NULL))`;
 
 // ---- muting one game (a button on that game's update DM)
 export const mutedGames = async (env, uid) => (await mutedList(env, uid)).map((r) => r.id);
@@ -56,22 +68,24 @@ export const unmuteStmt = (env, uid, sid) => env.DB.prepare('DELETE FROM dm_mute
 // ---- the cron's view of the switches for one run (src/checker.js deliver): read with the outbox (no query per DM),
 // then read again right before a DM whenever the last read is older than `every` ms, so a Stop pressed while a run
 // is sending counts within seconds (at most a couple of small queries per run: the free plan counts them).
-// due = the outbox rows (kind, target, source_id, dm_off, dm_muted) → async (uid, sid) → true = don't send
+// due = the outbox rows (kind, target, source_id, dm_off, dm_muted, srv_off) → async (uid, sid) → true = don't send
+// srv_off (round 2): that DM game came from a server whose staff turned "DMs from this server" off
 export function dmGate(env, due, { every = 5000, clock = Date.now } = {}) {
   const dms = due.filter((d) => d.kind === 'dm');
   const users = [...new Set(dms.map((d) => d.target))].slice(0, 90);
   let off = new Set(dms.filter((d) => d.dm_off).map((d) => d.target));
-  let muted = new Set(dms.filter((d) => d.dm_muted).map((d) => `${d.target}|${d.source_id}`));
+  let muted = new Set(dms.filter((d) => d.dm_muted || d.srv_off).map((d) => `${d.target}|${d.source_id}`));
   let at = clock();
   return async (uid, sid) => {
     if (users.length && clock() - at >= every) {
       const ph = users.map((_, n) => '?' + (n + 1)).join(', ');
-      const [a, b] = await env.DB.batch([
+      const [a, b, c] = await env.DB.batch([
         env.DB.prepare(`SELECT user_id FROM dm_prefs WHERE off = 1 AND user_id IN (${ph})`).bind(...users),
         env.DB.prepare(`SELECT user_id, source_id FROM dm_mutes WHERE user_id IN (${ph})`).bind(...users),
+        env.DB.prepare(`SELECT ds.user_id, ds.source_id FROM dm_subs ds WHERE ds.user_id IN (${ph}) AND ds.via_server IS NOT NULL AND ${viaServerOff('ds')}`).bind(...users),
       ]);
       off = new Set((a.results || []).map((r) => r.user_id));
-      muted = new Set((b.results || []).map((r) => `${r.user_id}|${r.source_id}`));
+      muted = new Set([...(b.results || []), ...(c.results || [])].map((r) => `${r.user_id}|${r.source_id}`));
       at = clock();
     }
     return off.has(uid) || muted.has(`${uid}|${sid}`);
@@ -93,13 +107,16 @@ export const withDmButtons = (body, opts = {}) => ({ ...body, components: [...(b
 // ---- THE way to DM someone. body = the message ({ content?, embeds?, allowed_mentions? }); the buttons are added.
 // opts: channel (their DM channel when known: nothing is opened), game ({ id, name }: adds "Mute <game>"),
 //       off (the switch when the caller already read it with its own query, like the cron; else it is read here),
-//       call ((method, path, body) → Discord's answer; default dc, /updates latest passes a patient one)
+//       call ((method, path, body) → Discord's answer; default dc, /updates latest passes a patient one),
+//       server (the server this DM comes from: its "DMs from this server" switch is checked)
 // → { ok: false, off: true } (they turned DMs off: nothing was called)
+//   { ok: false, serverOff: true } (the server's staff turned DMs from that server off: nothing was called)
 //   { ok: false, stage: 'open', res } (the DM channel couldn't be opened)
 //   { ok, stage: 'send', channel, opened, res } (res = Discord's answer to the message)
-export async function sendDm(env, dc, uid, body, { channel = null, game = null, off, call = dc } = {}) {
+export async function sendDm(env, dc, uid, body, { channel = null, game = null, off, call = dc, server = null } = {}) {
   if (off === undefined) off = await dmsOff(env, uid);
   if (off) return { ok: false, off: true };
+  if (server && (await serverDmsOff(env, server))) return { ok: false, serverOff: true };
   let ch = channel, opened = false;
   if (!ch) {
     const o = await call('POST', '/users/@me/channels', { recipient_id: uid });
@@ -113,3 +130,5 @@ export async function sendDm(env, dc, uid, body, { channel = null, game = null, 
 // what a person is told when they asked for a DM (a test, /updates latest) while their DMs are off
 export const OFF_TEXT = "🔕 **Your DMs from PatchPing are off** (you pressed **Stop these DMs**), so nothing was sent. Turn them back on with the button below or with `/mysettings`.";
 export const onButton = () => ({ type: 1, components: [{ type: 2, style: 3, custom_id: ON_ID, label: 'Turn DMs back on', emoji: { name: '🔔' } }] });
+// what a person is told when a DM from this server was asked for while the server's staff turned its DMs off
+export const SERVER_OFF_TEXT = "🔕 **DMs from this server are off** (the server's staff switched them off with `/updates server`), so nothing was sent. Games you turned on yourself in `/mysettings` → **My DM games** still come.";

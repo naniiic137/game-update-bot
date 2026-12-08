@@ -25,7 +25,7 @@ async function view(env, gid, m, games = null) {
   const listener = await gatewayStatus(env);
   return {
     posted: !!cfg.message, channel: cfg.channel, message: cfg.message, updateChannel: cfg.updateChannel,
-    lock: cfg.lock, dm: cfg.dm, pingAll: cfg.pingAll, allRole: cfg.allRole, staffRole: cfg.staffRole, allEmoji: cfg.allEmoji, dmEmoji: cfg.dmEmoji,
+    lock: cfg.lock, dm: cfg.dmSetting, dmShown: cfg.dm, serverDmsOff: cfg.serverDmsOff, pingAll: cfg.pingAll, allRole: cfg.allRole, staffRole: cfg.staffRole, allEmoji: cfg.allEmoji, dmEmoji: cfg.dmEmoji,
     cap: cfg.cap, lockMinutes: LOCK_GRACE / MINUTE, madeChannel: cfg.madeChannel,
     // 06/12: its own channel (made by PatchPing), pinned or why not, and whether update posts share its channel
     pickerChannel: cfg.pickerChannel, pinned: cfg.pinned, pinNote: cfg.pinNote, shared: cfg.shared,

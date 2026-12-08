@@ -18,6 +18,9 @@ import { authOn, handleSession } from './auth.js';
 import { picker } from './api-picker.js';
 import { LATEST, planServer, resend } from './latest.js';
 import { dmsOff, setDmsOff } from './dm.js';
+import { serverSwitches, setServerSwitches } from './server.js';
+import { helpData } from './help.js';
+import { makeIo, refreshPanel } from './panel.js';
 
 const OFF_WEB = 'Your DMs from PatchPing are off (you pressed Stop these DMs). Turn them back on above (or with /mysettings in Discord), then try again.';
 
@@ -26,7 +29,7 @@ const META_TTL = 60000, meta = new Map(); // a server's channels and roles, kept
 export async function handleApi(request, env, ctx, url) {
   const p = url.pathname, method = request.method;
   if (p === '/api/public' && method === 'GET') {
-    return json({ appId: env.APP_ID || null, invite: env.APP_ID ? inviteUrl(env.APP_ID) : null, invitePings: env.APP_ID ? inviteUrl(env.APP_ID, true) : null, userInstall: env.APP_ID ? userInstallUrl(env.APP_ID) : null, signIn: authOn(env), catalog: catalogView() }, 200, { 'cache-control': 'public, max-age=300' });
+    return json({ appId: env.APP_ID || null, invite: env.APP_ID ? inviteUrl(env.APP_ID) : null, invitePings: env.APP_ID ? inviteUrl(env.APP_ID, true) : null, userInstall: env.APP_ID ? userInstallUrl(env.APP_ID) : null, signIn: authOn(env), catalog: catalogView(), help: helpData() }, 200, { 'cache-control': 'public, max-age=300' });
   }
   if (p.startsWith('/api/img/') && method === 'GET') return image(p);
   let body = {};
@@ -125,7 +128,7 @@ async function manage(env, a, p, method, body, url) {
     return json({
       guild: { id: gid, name: m.name, icon: m.icon }, channel: a.guild.channel_id || null, channels: m.channels, roles: m.roles,
       games: games.map((g) => ({ ...g, last: last[g.id] || null })), updates: await recentUpdates(env, { guild: gid }, 12), failures: await failuresOf(env, { guild: gid }),
-      expires: a.link.exp, limits: { custom: LIMITS.customPerServer }, picker: await picker.view(env, gid, m, games),
+      expires: a.link.exp, limits: { custom: LIMITS.customPerServer }, picker: await picker.view(env, gid, m, games), server: await serverSwitches(env, gid),
     });
   }
   if (p.startsWith('/panel') || p.startsWith('/picks') || p === '/role/make') return picker.route(env, a, p, method, body, url, (fresh) => guildMeta(env, gid, fresh));
@@ -137,6 +140,17 @@ async function manage(env, a, p, method, body, url) {
   }
   if (method !== 'POST') return json({ error: 'Not found.' }, 404);
 
+  if (p === '/server') { // round 2: { dms?: boolean, pings?: boolean } = the server switches (/updates server)
+    const patch = {};
+    for (const k of ['dms', 'pings']) if (k in body) { if (typeof body[k] !== 'boolean') return json({ error: `${k}: true or false` }, 400); patch[k] = body[k]; }
+    if (!Object.keys(patch).length) return json({ error: 'Nothing to change.' }, 400);
+    const before = await serverSwitches(env, gid);
+    const sw = await setServerSwitches(env, gid, patch);
+    if (sw.dms !== before.dms) { // the game picker shows or hides "DM me"
+      try { await refreshPanel(makeIo(env, makeDiscord(env)), gid); } catch (e) { console.error('picker refresh', e?.message || e); }
+    }
+    return json({ ok: true, server: sw });
+  }
   if (p === '/settings') {
     const m = await guildMeta(env, gid);
     if (m.error) return json({ error: "Discord couldn't be reached. Try again." }, 502);

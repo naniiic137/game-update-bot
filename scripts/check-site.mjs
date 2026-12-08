@@ -163,6 +163,55 @@ try {
     await sleep(250);
     await shot(`manage-${width}-${scheme}-sheet`, false);
   }
+  // ---- round 2: the home page's Commands and settings (For members / For staff), the dashboard's Server switches,
+  // and "Leave server" on Your servers (its confirm shows; Cancel; nothing is left)
+  for (const width of [390, 1280]) {
+    const set = async (path) => {
+      await send('Page.navigate', { url: 'about:blank' }); await sleep(100);
+      await send('Emulation.setDeviceMetricsOverride', { width, height: width > 500 ? 900 : 844, deviceScaleFactor: 1, mobile: width < 500 });
+      await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+      await send('Page.navigate', { url: path }); await waitReady();
+    };
+    await set(dev.url + '/#commands');
+    const help = await evaluate(`(async () => {
+      const rows = () => document.querySelectorAll('#help table.cmds tr').length;
+      const members = rows(), firstM = document.querySelector('#help code')?.textContent;
+      [...document.querySelectorAll('#help-switch button')].find((b) => b.textContent === 'For staff').click();
+      await new Promise((r) => setTimeout(r, 100));
+      document.querySelector('#commands').scrollIntoView();
+      return { members, firstM, staff: rows(), firstS: document.querySelector('#help code')?.textContent, sw: document.documentElement.scrollWidth, w: innerWidth };
+    })()`);
+    if (!(help.members >= 8 && help.staff >= 18 && help.firstM === '/mysettings' && String(help.firstS).startsWith('/updates ') && help.sw <= help.w)) problems.push(`help ${width}: ` + JSON.stringify(help));
+    console.log(`help ${width}: members ${help.members} rows, staff ${help.staff} rows`);
+    await sleep(150); await shot(`home-${width}-help-staff`, false);
+
+    await set(dev.links.manage);
+    const sw = await evaluate(`(async () => {
+      const box = document.querySelector('#server-switches'); if (!box) return null;
+      box.scrollIntoView();
+      const pings = box.querySelector('[data-switch="pings"] [role=switch]'); const before = pings.getAttribute('aria-checked'); pings.click();
+      for (let n = 0; n < 40 && pings.getAttribute('aria-busy'); n++) await new Promise((r) => setTimeout(r, 50));
+      const t = sessionStorage.getItem('gub-manage');
+      const saved = (await (await fetch('/api/manage', { headers: { authorization: 'Bearer ' + t } })).json()).server;
+      pings.click(); for (let n = 0; n < 40 && pings.getAttribute('aria-busy'); n++) await new Promise((r) => setTimeout(r, 50)); // back on
+      return { switches: box.querySelectorAll('[role=switch]').length, before, saved, sw: document.documentElement.scrollWidth, w: innerWidth };
+    })()`);
+    if (!sw || sw.switches !== 2 || sw.before !== 'true' || sw.saved?.pings !== false || sw.sw > sw.w) problems.push(`server switches ${width}: ` + JSON.stringify(sw));
+    console.log(`server switches ${width}: ${JSON.stringify(sw)}`);
+    await sleep(150); await shot(`manage-${width}-server-switches`, false);
+
+    await set(dev.url + '/servers');
+    const lv = await evaluate(`(async () => {
+      const b = document.querySelector('[data-leave]'); if (!b) return null;
+      b.click(); await new Promise((r) => setTimeout(r, 100));
+      const box = document.querySelector('.leave-box'); box?.scrollIntoView({ block: 'center' });
+      return { box: !!box, text: box?.textContent || '', yes: !!document.querySelector('[data-confirm-leave]'), sw: document.documentElement.scrollWidth, w: innerWidth };
+    })()`);
+    if (!lv || !lv.box || !lv.yes || !/kept 30 days/.test(lv.text) || lv.sw > lv.w) problems.push(`leave confirm ${width}: ` + JSON.stringify(lv));
+    await sleep(150); await shot(`servers-${width}-leave-confirm`, false);
+    await evaluate("[...document.querySelectorAll('.leave-box button')].find((b) => b.textContent === 'Cancel')?.click()");
+  }
+
   // the theme toggle
   const before = await evaluate('getComputedStyle(document.body).backgroundColor');
   await evaluate("document.querySelector('dialog.sheet')?.close(); document.getElementById('theme').click()");

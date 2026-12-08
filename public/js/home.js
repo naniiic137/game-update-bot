@@ -1,6 +1,6 @@
 // The home page: invite links, the ways into the dashboard (Discord sign-in when it is on), a live-looking preview of
 // the dashboard (sample data, nothing is saved), and the catalogue with the games' real artwork.
-import { $, $$, h, api, initHeader, session, signInButton, openMyPage, gameIcon, gameArt, switchEl, toast } from './common.js';
+import { $, $$, h, api, initHeader, session, signInButton, openMyPage, gameIcon, gameArt, switchEl, segmented, toast } from './common.js';
 import { gameCard } from './cards.js';
 
 initHeader();
@@ -38,12 +38,35 @@ function preview(catalog) {
   show(games.find((g) => g.id === picked) || games[0]);
 }
 
+// round 2: "Commands and settings", For members / For staff, from the bot's own help (src/help.js via /api/public),
+// so the website and /help in Discord always say the same thing
+let helpSection = 'members';
+try { if (location.hash === '#staff') helpSection = 'staff'; } catch { /* no hash */ }
+function helpView(help) {
+  const box = $('#help');
+  const opts = (o) => { const k = Object.entries(o || {}); return k.length ? h('ul.opts', {}, ...k.map(([n, t]) => h('li', {}, h('code', {}, n), ' ', t))) : null; };
+  const cmdRow = (c, who) => h('tr', {}, h('td', {}, h('code', {}, c.cmd), h('span.who-tag', {}, who(c))),
+    h('td', {}, h('div', {}, c.what), h('div.ex', {}, 'Example: ', h('code', {}, c.example)), opts(c.options)));
+  const setRow = (x) => h('tr', {}, h('td', {}, h('b', {}, x.name), h('span.who-tag', {}, x.where)), h('td', {}, x.what));
+  const draw = () => {
+    const staff = helpSection === 'staff';
+    box.replaceChildren(
+      h('h3.help-h', {}, staff ? 'Commands for staff' : 'Commands for members'),
+      h('table.cmds', {}, h('tbody', {}, ...(staff ? help.staff.map((c) => cmdRow(c, () => 'Staff (Manage Server or Administrator)')) : help.members.map((c) => cmdRow(c, (x) => x.where === 'anywhere' ? 'Everyone, anywhere' : 'Everyone, ' + x.where))))),
+      h('h3.help-h', {}, staff ? 'Settings for staff (per server)' : 'Your own switches'),
+      h('table.cmds', {}, h('tbody', {}, ...(staff ? help.settings.staff : help.settings.members).map(setRow))));
+  };
+  $('#help-switch').replaceChildren(segmented('Show the commands for', [['members', 'For members'], ['staff', 'For staff']], helpSection, (k) => { helpSection = k; draw(); }));
+  draw();
+}
+
 (async () => {
   let p = null;
   try { p = await api('/api/public'); } catch (e) { p = null; }
   if (p?.invite) { $('#invite').href = p.invite; $('#invite-pings').href = p.invitePings; $('#userinstall').href = p.userInstall; }
   const cards = $('#cards');
-  if (!p) { cards.replaceChildren(h('span.muted.small', {}, "The game list couldn't be loaded.")); document.body.dataset.ready = '1'; return; }
+  if (!p) { cards.replaceChildren(h('span.muted.small', {}, "The game list couldn't be loaded.")); $('#help').replaceChildren(h('p.muted.small', {}, "The commands couldn't be loaded. Type /help in Discord.")); document.body.dataset.ready = '1'; return; }
+  if (p.help) helpView(p.help);
   $('#strip').replaceChildren(...p.catalog.slice(0, 12).map((g) => h('img', { src: g.icon, alt: g.name, title: g.name, width: 34, height: 34, loading: 'lazy' })), h('span', {}, `+ ${p.catalog.length - 12} more, and any Steam game`));
   const featured = p.catalog.slice(0, 10); // two full rows on computers, five on phones
   cards.replaceChildren(...featured.map((g) => gameCard(g)));

@@ -19,7 +19,7 @@ import { failureStmt, LIMITS } from './store.js';
 import { BY_ID } from './catalog.js';
 import { siteOf } from './site.js';
 import { postOf, recordStmt } from './latest.js';
-import { sendDm, dmGate } from './dm.js';
+import { sendDm, dmGate, viaServerOff } from './dm.js';
 import { parse, httpUrl, MINUTE, HOUR, DAY } from './util.js';
 
 export const RUN = {
@@ -42,7 +42,8 @@ const FAN_DMS = `INSERT OR IGNORE INTO deliveries (update_id, kind, guild_id, ta
   FROM dm_subs d JOIN updates u ON u.source_id = ?1 AND u.ukey = ?2 AND u.created_at = ?3 LEFT JOIN dm_users m ON m.user_id = d.user_id
   WHERE d.source_id = ?1 AND m.blocked_at IS NULL
     AND NOT EXISTS (SELECT 1 FROM dm_prefs p WHERE p.user_id = d.user_id AND p.off = 1)
-    AND NOT EXISTS (SELECT 1 FROM dm_mutes x WHERE x.user_id = d.user_id AND x.source_id = d.source_id)`; // 08/12: "Stop these DMs", "Mute <game>"
+    AND NOT EXISTS (SELECT 1 FROM dm_mutes x WHERE x.user_id = d.user_id AND x.source_id = d.source_id)
+    AND NOT ${viaServerOff('d')}`; // 08/12: "Stop these DMs", "Mute <game>"; round 2: "DMs from this server: off"
 
 export async function runCron(env, now = Date.now(), opts = {}) {
   const sum = { checked: [], skipped: 0, events: [], sent: 0, failed: 0, deferred: 0, dropped: 0, removedGuilds: [], reads: 0, discordCalls: 0 };
@@ -101,9 +102,10 @@ export async function checkSources(env, now, net, sum) {
 // ---- 3: send what is queued, within the budget and the per-server limits
 export async function deliver(env, now, dc, budget, sum) {
   if (budget <= 0) return;
-  const due = (await env.DB.prepare(`SELECT d.*, u.embed, u.source_id, o.name AS game_name, m.dm_channel_id, pr.off AS dm_off, CASE WHEN mu.user_id IS NULL THEN 0 ELSE 1 END AS dm_muted, g.fail_streak, g.removed_at, CASE WHEN p.ping_all = 1 THEN p.all_role_id END AS all_role, p.message_id AS picker FROM deliveries d JOIN updates u ON u.id = d.update_id
+  const due = (await env.DB.prepare(`SELECT d.*, u.embed, u.source_id, o.name AS game_name, m.dm_channel_id, pr.off AS dm_off, CASE WHEN mu.user_id IS NULL THEN 0 ELSE 1 END AS dm_muted, CASE WHEN ds.via_server IS NOT NULL AND ${viaServerOff('ds')} THEN 1 ELSE 0 END AS srv_off, g.fail_streak, g.removed_at, g.pings_off, CASE WHEN p.ping_all = 1 THEN p.all_role_id END AS all_role, p.message_id AS picker FROM deliveries d JOIN updates u ON u.id = d.update_id
     LEFT JOIN sources o ON o.id = u.source_id LEFT JOIN dm_users m ON d.kind = 'dm' AND m.user_id = d.target
     LEFT JOIN dm_prefs pr ON d.kind = 'dm' AND pr.user_id = d.target LEFT JOIN dm_mutes mu ON d.kind = 'dm' AND mu.user_id = d.target AND mu.source_id = u.source_id
+    LEFT JOIN dm_subs ds ON d.kind = 'dm' AND ds.user_id = d.target AND ds.source_id = u.source_id
     LEFT JOIN guilds g ON g.id = d.guild_id LEFT JOIN panels p ON d.kind = 'channel' AND p.guild_id = d.guild_id
     WHERE d.status = 'queued' AND d.next_at <= ?1 ORDER BY d.id LIMIT ?2`).bind(now, RUN.deliveriesMax).all()).results || [];
   if (!due.length) return;
@@ -128,7 +130,7 @@ export async function deliver(env, now, dc, budget, sum) {
     if (d.kind === 'dm') {
       // 08/12: through src/dm.js (the person's "Stop these DMs" / "Mute <game>", and the buttons under the DM)
       const off = await gate(d.target, d.source_id); // read again if the run is a few seconds old (a Stop pressed meanwhile)
-      if (off) { done(d, 'dropped', 'the person turned these DMs off'); sum.dropped++; continue; }
+      if (off) { done(d, 'dropped', d.srv_off ? 'DMs from the server that added this game are off' : 'the person turned these DMs off'); sum.dropped++; continue; }
       const known = dmChannel.get(d.target) || d.dm_channel_id;
       if (!known && dc.calls + 2 > budget) break;
       const s = await sendDm(env, dc, d.target, { embeds: [embed], allowed_mentions: { parse: [] } }, { channel: known, game: { id: d.source_id, name: d.game_name }, off });
@@ -145,8 +147,9 @@ export async function deliver(env, now, dc, budget, sum) {
       }
       r = s.res;
     } else {
-      // the game's role, and the game picker's All role (05/12: when 'ping All' is on for the server)
-      const roles = [...new Set([d.role_id, d.all_role].filter(Boolean))];
+      // the game's role, and the game picker's All role (05/12: when 'ping All' is on for the server); round 2: the
+      // server's "Pings in this server: off" = the post mentions nobody
+      const roles = d.pings_off ? [] : [...new Set([d.role_id, d.all_role].filter(Boolean))];
       const body = roles.length ? { content: roles.map((x) => `<@&${x}>`).join(' '), embeds: [embed], allowed_mentions: { roles } } : { embeds: [embed], allowed_mentions: { parse: [] } };
       r = await dc('POST', `/channels/${d.target}/messages`, body);
     }
@@ -214,6 +217,8 @@ export async function purge(env, now) {
     env.DB.prepare('DELETE FROM subs WHERE guild_id IN (SELECT id FROM guilds WHERE removed_at IS NOT NULL AND removed_at < ?1)').bind(now - 30 * DAY),
     env.DB.prepare('DELETE FROM panel_picks WHERE guild_id IN (SELECT id FROM guilds WHERE removed_at IS NOT NULL AND removed_at < ?1)').bind(now - 30 * DAY),
     env.DB.prepare('DELETE FROM panels WHERE guild_id IN (SELECT id FROM guilds WHERE removed_at IS NOT NULL AND removed_at < ?1)').bind(now - 30 * DAY),
+    env.DB.prepare('DELETE FROM panel_heal WHERE guild_id IN (SELECT id FROM guilds WHERE removed_at IS NOT NULL AND removed_at < ?1)').bind(now - 30 * DAY),
+    env.DB.prepare('DELETE FROM dm_subs WHERE via_server IN (SELECT id FROM guilds WHERE removed_at IS NOT NULL AND removed_at < ?1)').bind(now - 30 * DAY), // round 2: a left server's picker DM games
     env.DB.prepare('DELETE FROM guilds WHERE removed_at IS NOT NULL AND removed_at < ?1').bind(now - 30 * DAY),
     env.DB.prepare('DELETE FROM cooldowns WHERE until < ?1').bind(now),
     env.DB.prepare('DELETE FROM web_sessions WHERE expires_at < ?1').bind(now),

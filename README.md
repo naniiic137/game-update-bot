@@ -32,9 +32,16 @@ It runs on Cloudflare Workers + D1 + one Durable Object (the gateway listener, f
 
 **In DMs with PatchPing, everyone** can use `/games` (their DM games), `/updates dm` (their own DM updates and the personal page), `/updates test where:dm` (a test DM), `/updates latest` (the latest update of each of their DM games again, in their DMs) and `/updates help`. Members get the server's updates in its channels like everyone else.
 
+### Round 2 (08/12): switches for the whole server, leaving, and one guide
+
+- **Staff: `/updates server [dms:on|off] [pings:on|off]`** (or the dashboard's **Server switches**). **DMs from this server: off** = PatchPing sends no DM that comes from this server: the game picker's **DM me** games, its hello DM, `/updates test where:dm` used there; the picker hides **DM me**. Games a member turned on in their own DM games (`/mysettings` → My DM games, `/updates dm`, their page) are theirs and keep coming. On again = the picker's DM games come back (nothing is deleted; each DM game remembers the server that added it, `dm_subs.via_server`). **Pings in this server: off** = update posts still go to the channels but mention nobody (no ping role, no All games role, `allowed_mentions` empty), and so do the test ping and `/updates latest ping:True`.
+- **Members: Ping me here** (a button in `/mysettings` in a server, or `/mysettings pings:on|off`). Off = PatchPing takes this server's game roles from you in one call, so role pings don't reach you; your picks are kept and **on** gives the same roles back in one call. It works when picks are locked (your notifications, not your picks). Roles an admin gave you by hand come back too (your picks are read from them first). If Discord asks to slow down for too long, the change is saved and the heal pass finishes it.
+- **Staff: `/updates leave`** (or **Leave server** on the website's **Your servers**): PatchPing asks first (a **Leave this server** / **Cancel** confirm), then leaves. Only the server's staff (Manage Server or Administrator) or the bot's owner (optional `OWNER_ID` variable). The owner's way is `/updates leave` in Discord (in any server the bot is in); the website's **Leave server** lists only the servers the signed-in person manages, the owner included. Its settings are **kept 30 days**: add PatchPing back before then and they come back (any command, the dashboard, or the listener seeing the server); after that the hourly tidy-up deletes them.
+- **Everyone: `/help`**: the guide in two sections, **For members** and **For staff** (+ **Staff settings**), with buttons to switch. `/updates help` opens it on the staff section. The website's **Commands and settings** shows the same words: everything comes from `src/help.js` (also every slash-command description), and a test checks it against the registered commands.
+
 ## Commands
 
-Three commands: `/updates` (admins), `/mysettings` and `/games` (everyone). Every answer is only visible to you.
+Four commands: `/updates` (staff), `/mysettings`, `/games` and `/help` (everyone). Every answer is only visible to you. The full list with examples: `/help`, or **Commands and settings** on the website.
 
 | Command | Who | What it does |
 |---|---|---|
@@ -52,9 +59,12 @@ Three commands: `/updates` (admins), `/mysettings` and `/games` (everyone). Ever
 | `/updates web [revoke]` | Admins | A private link to manage this server on the website (30 minutes, this server only). `revoke` cancels every older link. |
 | `/updates list` | Admins | What this server follows, where it goes, and recent problems. |
 | `/updates dm [game]` | Anyone in DMs; admins in servers | Your own DM updates: toggle one game, or get menus, a private page and a **Send me a test DM** button. |
-| `/updates help` | Anyone in DMs; admins in servers | A short guide. |
+| `/updates server [dms] [pings]` | Admins | The server switches: DMs from this server, pings in this server (empty = show them). |
+| `/updates leave` | Admins (and the bot's owner) | PatchPing leaves this server after a confirm; settings kept 30 days. |
+| `/updates help` | Anyone in DMs; admins in servers | The guide, on its staff section. |
+| `/help` | Everyone | The guide: For members, For staff, Staff settings. |
 | `/games` | Everyone | In a server: your own picks (a menu with every game on the picker and All games, and a **DM me my games** button). The picker's **Pick my games** button opens the same menu. In DMs with PatchPing: your DM games (like `/updates dm`). |
-| `/mysettings [dms:on/off]` | Everyone | The same as `/games`, plus DMs from PatchPing on or off (every server), **My DM games** (with an **Unmute a game** menu for muted games) and, in a server without PatchPing, your DM settings. `dms:off` / `dms:on` turns every DM off or on as a command. See "For members" above. |
+| `/mysettings [dms:on/off] [pings:on/off]` | Everyone | The same as `/games`, plus **Ping me here** (`pings`, this server), DMs from PatchPing on or off (every server), **My DM games** (with an **Unmute a game** menu for muted games) and, in a server without PatchPing, your DM settings. `dms:off` / `dms:on` turns every DM off or on as a command. See "For members" above. |
 
 ## The game picker
 
@@ -132,7 +142,9 @@ src/
   verify.js        Discord's Ed25519 signature check
   interactions.js  /updates, /games and /mysettings (every subcommand, menus, buttons, the DM buttons, autocomplete; who may use what)
   commands.js      the commands as registered with Discord (/updates: default_member_permissions = Manage Server; /games, /mysettings: everyone)
-  dm.js            every DM goes through sendDm(): the "Stop these DMs" switch, mutes, the buttons under each DM
+  dm.js            every DM goes through sendDm(): the "Stop these DMs" switch, mutes, the server's DM switch, the buttons under each DM
+  help.js          the one source of truth: every command, option and setting (slash descriptions, /help, the website)
+  server.js        the server switches (DMs from this server, pings in this server) and leaving a server
   gateway.js       the gateway listener (a Durable Object): the picker's reactions, the heal pass, the one-time repair
   panel.js         the game picker: its message, reactions → roles (one call, healed until they match), All games, the lock, DM me, repair, making channels and roles
   rq.js            the line for reaction calls (one per channel, 250 ms apart, 429s waited out)
@@ -164,7 +176,8 @@ You need Node 22.13 or newer and a Cloudflare account. Nothing below puts a secr
 4. **Deploy**: `npx wrangler deploy` (it also creates the gateway listener's Durable Object, from `[[migrations]] new_sqlite_classes = ["Gateway"]` in `wrangler.toml`). The listener connects at the next cron run (within 5 minutes); `/health` then shows `listener.connected: true`. Note the address (`https://game-update-bot.<you>.workers.dev`).
 5. **Commands and endpoint**: create a git-ignored `SECRETS.txt` next to this README with two lines, `DISCORD_TOKEN=...` and `APP_ID=...`, then run `node scripts/register.mjs https://game-update-bot.<you>.workers.dev`. It registers `/updates` and sets the Interactions Endpoint URL (Discord checks the signature right away).
 6. Open the address: the **Add to Discord** button is ready.
-7. Optional, **Sign in with Discord** on the website: Developer Portal → your application → **OAuth2** → **Redirects** → add `https://<your site>/auth/callback` (for PatchPing: `https://patchping.pages.dev/auth/callback`) and save; on the same page, **Client Secret** → **Reset Secret** → copy it, then `npx wrangler secret put DISCORD_CLIENT_SECRET` and paste it. Apply the new table first: `npx wrangler d1 migrations apply game-update-bot --remote`. Without the secret the sign-in button stays hidden and `/updates web` is the way in.
+7. Optional, **the bot owner** (may make PatchPing leave any server it is in with `/updates leave`): add `OWNER_ID = "<your Discord user id>"` under `[vars]` in `wrangler.toml`.
+8. Optional, **Sign in with Discord** on the website: Developer Portal → your application → **OAuth2** → **Redirects** → add `https://<your site>/auth/callback` (for PatchPing: `https://patchping.pages.dev/auth/callback`) and save; on the same page, **Client Secret** → **Reset Secret** → copy it, then `npx wrangler secret put DISCORD_CLIENT_SECRET` and paste it. Apply the new table first: `npx wrangler d1 migrations apply game-update-bot --remote`. Without the secret the sign-in button stays hidden and `/updates web` is the way in.
 
 After changing the command (new options, who sees it), run `node scripts/register.mjs` again: Discord keeps the old version until then.
 
