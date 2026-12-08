@@ -103,12 +103,16 @@ export async function userGames(env, uid, gid = null) {
 }
 // round 2: a DM game turned on by hand is the person's own (not from a server's game picker any more), so a server's
 // "DMs from this server: off" doesn't stop it
-const ownStmt = (env, uid, sid) => env.DB.prepare('UPDATE dm_subs SET via_server = NULL WHERE user_id = ?1 AND source_id = ?2 AND via_server IS NOT NULL').bind(uid, sid);
+// (and the picker no longer counts it among the DM games it added, so un-reacting or "DM me" off never removes it)
+const ownStmts = (env, uid, sid) => [
+  env.DB.prepare('UPDATE dm_subs SET via_server = NULL WHERE user_id = ?1 AND source_id = ?2 AND via_server IS NOT NULL').bind(uid, sid),
+  env.DB.prepare('UPDATE panel_picks SET dm_games = (SELECT json_group_array(j.value) FROM json_each(panel_picks.dm_games) j WHERE j.value != ?2) WHERE user_id = ?1 AND EXISTS (SELECT 1 FROM json_each(panel_picks.dm_games) k WHERE k.value = ?2)').bind(uid, sid),
+];
 export async function setDm(env, uid, sid, on, now = Date.now()) {
   if (on) {
     if (BY_ID.has(sid)) await ensureCatalogSource(env, sid, now);
     else if (!(await getSource(env, sid))) return false;
-    await env.DB.batch([env.DB.prepare('INSERT OR IGNORE INTO dm_subs (user_id, source_id, created_at) VALUES (?1, ?2, ?3)').bind(uid, sid, now), unmuteStmt(env, uid, sid), ownStmt(env, uid, sid)]); // on by hand = not muted, and theirs
+    await env.DB.batch([env.DB.prepare('INSERT OR IGNORE INTO dm_subs (user_id, source_id, created_at) VALUES (?1, ?2, ?3)').bind(uid, sid, now), unmuteStmt(env, uid, sid), ...ownStmts(env, uid, sid)]); // on by hand = not muted, and theirs
   } else await env.DB.prepare('DELETE FROM dm_subs WHERE user_id = ?1 AND source_id = ?2').bind(uid, sid).run();
   return true;
 }
@@ -116,7 +120,7 @@ export async function setDmMany(env, uid, map, now = Date.now()) {
   const st = [];
   for (const [sid, on] of Object.entries(map)) {
     const g = BY_ID.get(sid);
-    if (on) { if (g) st.push(ensureCatalogStmt(env, g, now)); st.push(env.DB.prepare('INSERT OR IGNORE INTO dm_subs (user_id, source_id, created_at) SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM sources WHERE id = ?2)').bind(uid, sid, now), unmuteStmt(env, uid, sid), ownStmt(env, uid, sid)); }
+    if (on) { if (g) st.push(ensureCatalogStmt(env, g, now)); st.push(env.DB.prepare('INSERT OR IGNORE INTO dm_subs (user_id, source_id, created_at) SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM sources WHERE id = ?2)').bind(uid, sid, now), unmuteStmt(env, uid, sid), ...ownStmts(env, uid, sid)); }
     else st.push(env.DB.prepare('DELETE FROM dm_subs WHERE user_id = ?1 AND source_id = ?2').bind(uid, sid));
   }
   if (st.length) await env.DB.batch(st);

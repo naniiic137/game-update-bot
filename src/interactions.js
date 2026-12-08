@@ -427,6 +427,7 @@ async function gamesCommand(env, i, origin, ctx) {
     else {
       const cfg = await panelConfig(env, gid);
       if (cfg.games.length || cfg.allRole) {
+        if (!(await pingGap(env, gid, uid))) return reply(PING_WAIT);
         const name = i.member?.nick || i.member?.user?.global_name || i.member?.user?.username || null;
         defer(ctx, env, i, async (dc) => { const m = await pingsAnswer(env, makeIo(env, dc), cfg, i, pings === 'off', name); return note ? { ...m, content: clip(note + '\n' + m.content, 1900) } : m; });
         return DEFERRED;
@@ -464,6 +465,7 @@ async function memberComponent(env, i, ctx) {
   }
   if (i.data.custom_id === 'm:ping') { // round 2: "Ping me here" on or off (not bound by the lock: it's their own pings)
     const off = !row?.pings_off;
+    if (!(await pingGap(env, gid, uid))) return reply(PING_WAIT);
     defer(ctx, env, i, async (dc) => pingsAnswer(env, makeIo(env, dc), cfg, i, off, name));
     return { type: 6 };
   }
@@ -483,6 +485,11 @@ async function memberComponent(env, i, ctx) {
   return { type: 6 };
 }
 
+// one "Ping me here" change per member and server every few seconds: a quick second press would race the first one's
+// role call (the roles are read from Discord each time, so a change after the wait always ends right)
+export const PING_GAP = 5000;
+const PING_WAIT = '⏳ One moment: your last **Ping me here** change is still being made. Try again in a few seconds.';
+const pingGap = (env, gid, uid) => cooldown(env, `pingme:${gid}:${uid}`, PING_GAP);
 // round 2: "Ping me here" switched (the button, or /mysettings pings:on|off) → their settings answer, with what happened.
 // Their roles change in one call (src/panel.js setPingsFor); what Discord didn't take yet is healed later.
 async function pingsAnswer(env, io, cfg, i, off, name = null) {

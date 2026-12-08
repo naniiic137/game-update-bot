@@ -97,7 +97,7 @@ export const SETTING_HELP = [
     what: 'On: every update post also mentions the All games role.' },
   { name: 'Staff role', who: STAFF, where: '/updates panel staff · dashboard → Game picker',
     what: "Besides Manage Server, this role may change members' picks (/updates picks)." },
-  { name: 'Leave server', who: STAFF, where: '/updates leave · website → Your servers',
+  { name: 'Leave server', who: STAFF, where: '/updates leave (also the bot owner, any server) · website → Your servers (servers you manage)',
     what: 'PatchPing leaves the server after a confirm; settings are kept 30 days, so adding it back restores them.' },
   // members (their own)
   { name: 'Your games', who: MEMBERS, where: '/mysettings · Pick my games on the game picker · reactions',
@@ -132,7 +132,7 @@ const line = (h) => `\`/${h.cmd}\` ${h.what}`;
 export function helpPage(page, { invite = null } = {}) {
   let text;
   if (page === 'staff') {
-    text = ['**PatchPing for staff** (Manage Server or Administrator; members never see `/updates` in a server)',
+    text = ['**PatchPing for staff** (Manage Server or Administrator)',
       ...COMMAND_HELP.filter((h) => h.who === STAFF).map(line),
       '', 'Start: `/updates setup` → `/updates games` → `/updates panel`. Switches: **Staff settings** below.',
       'Your own games, pings and DMs: `/mysettings` (every DM has a **Stop these DMs** button). See **For members**.',

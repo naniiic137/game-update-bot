@@ -21,8 +21,10 @@ const content = (w, r) => (r.json.type === 5 || r.json.type === 6 ? w.lastEdit()
 const dmsTo = (w, user) => w.discord.messages.filter((m) => m.dmUser === user);
 const posts = (w, ch = CH1) => w.discord.messages.filter((m) => m.channel === ch && m.embeds?.[0]?.title !== '🎮 Pick your games');
 const ids = (m) => (m.components || []).flatMap((r) => r.components || []).map((c) => c.custom_id).filter(Boolean);
-const press = (w, custom_id, { user = PLAYER, guild = G, perms = NOTHING, flags = 64, roles = [], values } = {}) =>
-  w.post({ ...w.payload({ type: 3, custom_id, user, guild, perms, roles, message: { id: '990000000000000001', flags, components: [] } }), data: { custom_id, component_type: values ? 3 : 2, ...(values ? { values } : {}) } });
+// (the "Ping me here" wait between two changes is skipped here: the tests press it on purpose; its own test keeps it)
+const press = (w, custom_id, { user = PLAYER, guild = G, perms = NOTHING, flags = 64, roles = [], values, wait = false } = {}) =>
+  (custom_id === 'm:ping' && !wait ? w.db.db.exec("DELETE FROM cooldowns WHERE k LIKE 'pingme:%'") : null,
+  w.post({ ...w.payload({ type: 3, custom_id, user, guild, perms, roles, message: { id: '990000000000000001', flags, components: [] } }), data: { custom_id, component_type: values ? 3 : 2, ...(values ? { values } : {}) } }));
 const command = (w, name, { user = PLAYER, guild = G, perms = NOTHING, options, roles = [] } = {}) => w.post({ ...w.payload({ user, guild, perms, roles }), data: { id: 'c9', name, type: 1, ...(options ? { options } : {}) } });
 const roleOf = (w, game) => (game === ALL ? w.rows('SELECT all_role_id FROM panels WHERE guild_id = ?', G)[0].all_role_id : w.rows('SELECT role_id FROM subs WHERE guild_id = ? AND source_id = ?', G, game)[0].role_id);
 const rolesOf = (w, user = PLAYER) => [...(w.discord.members[G][user] || [])];
@@ -287,6 +289,7 @@ describe('a member\'s own "Ping me here"', () => {
   test('/mysettings pings:off does the same; in DMs it says it is about one server', async () => {
     const w = await world();
     await picked(w, ['cs2']);
+    w.db.db.exec("DELETE FROM cooldowns WHERE k LIKE 'pingme:%'");
     const r = await command(w, 'mysettings', { options: [opt('pings', 'off')], roles: rolesOf(w) });
     assert.equal(r.json.type, 5);
     assert.match(w.lastEdit().content, /Ping me here: off/);
@@ -505,5 +508,57 @@ describe('migration 0008 is additive', () => {
     ].sort((a, b) => (a.user_id + a.source_id).localeCompare(b.user_id + b.source_id)));
     const strip = (rows, cols) => rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !cols.includes(k))));
     assert.equal(JSON.stringify([strip(db.rows('SELECT * FROM guilds'), ['dms_off', 'pings_off', 'left_by']), db.rows('SELECT user_id, source_id, created_at FROM dm_subs'), strip(db.rows('SELECT * FROM panel_picks'), ['pings_off'])]), before);
+  });
+});
+
+describe('review fixes (M1, M2, L3)', () => {
+  test('M1: a picker DM game the member took over by hand stays when they un-pick or turn DM me off; one they did not take over still goes', async () => {
+    const w = await world();
+    await pickerWithDmMe(w);
+    await press(w, 'm:pick', { values: ['cs2', 'valorant'] });
+    const sub = (g) => w.rows('SELECT via_server FROM dm_subs WHERE user_id = ? AND source_id = ?', PLAYER, g)[0];
+    assert.equal(sub('valorant')?.via_server, G);
+    const tok = await w.link('u', PLAYER);
+    const r = await w.api('/api/me/game', { token: tok, method: 'POST', body: { id: 'cs2', enabled: true } }); // on by hand (their page)
+    assert.equal(r.status, 200);
+    assert.equal(sub('cs2').via_server, null, 'theirs now');
+    assert.deepEqual(JSON.parse(pickRow(w).dm_games), ['valorant'], 'the picker no longer counts it as its own');
+    await press(w, 'm:pick', { values: [] }); // un-picks everything
+    assert.ok(sub('cs2'), 'their own game stays');
+    assert.equal(sub('valorant'), undefined, "the picker's own game goes");
+    await press(w, 'm:pick', { values: ['cs2'] });
+    await press(w, 'm:dm'); // DM me off
+    assert.ok(sub('cs2'), 'still theirs after DM me off');
+  });
+  test('M2: a stale roles copy in the press never leaves the roles wrong (Discord is read); a quick second press waits, nothing changes', async () => {
+    const w = await world();
+    await ownerServer(w);
+    w.discord.members[G][PLAYER] = [];
+    await w.cmd('panel', []);
+    await press(w, 'm:pick', { values: ['cs2'] });
+    const role = roleOf(w, 'cs2');
+    let from = w.discord.roleWrites.length;
+    await press(w, 'm:ping', { roles: [] }); // the press says "no roles", Discord says cs2's role: off must still take it
+    assert.deepEqual(rolesOf(w), []);
+    assert.deepEqual(w.discord.roleWrites.slice(from).map((x) => x.method), ['PATCH'], 'one call');
+    from = w.discord.roleWrites.length;
+    await press(w, 'm:ping', { roles: [role] }); // the press says "has it", Discord says none: on must still give it
+    assert.deepEqual(rolesOf(w), [role]);
+    assert.deepEqual(w.discord.roleWrites.slice(from).map((x) => x.method), ['PATCH']);
+    // a double press: the second one waits
+    from = w.discord.roleWrites.length;
+    await press(w, 'm:ping', { roles: [role] });
+    const second = await press(w, 'm:ping', { roles: [], wait: true });
+    assert.equal(second.json.type, 4);
+    assert.match(second.json.data.content, /One moment/);
+    assert.equal(pickRow(w).pings_off, 1, 'the first change stands');
+    assert.deepEqual(rolesOf(w), []);
+    assert.deepEqual(w.discord.roleWrites.slice(from).map((x) => x.method), ['PATCH'], 'one call for the two presses');
+    const cmd = await command(w, 'mysettings', { options: [opt('pings', 'on')] });
+    assert.match(cmd.json.data.content, /One moment/, '/mysettings pings waits too');
+  });
+  test('L3: the staff page with a real-length invite link keeps room under 2000 characters', () => {
+    const m = helpPage('staff', { invite: inviteUrl('1234567890123456789') });
+    assert.ok(m.content.length <= 1950, `staff page: ${m.content.length} characters (keep at least 50 spare)`);
   });
 });

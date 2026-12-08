@@ -296,7 +296,7 @@ async function syncDm(io, cfg, uid, picks, row, on) {
   const mine = new Set(parse(row?.dm_games, []));
   const keep = [...mine].filter((x) => want.includes(x));
   const st = [];
-  for (const id of mine) if (!want.includes(id)) st.push(io.env.DB.prepare('DELETE FROM dm_subs WHERE user_id = ?1 AND source_id = ?2').bind(uid, id));
+  for (const id of mine) if (!want.includes(id)) st.push(io.env.DB.prepare('DELETE FROM dm_subs WHERE user_id = ?1 AND source_id = ?2 AND via_server = ?3').bind(uid, id, cfg.gid)); // only this server's picker game: one the member took over by hand (via_server NULL) stays
   const add = want.filter((x) => !mine.has(x));
   if (add.length) {
     const already = new Set(((await io.env.DB.prepare('SELECT source_id FROM dm_subs WHERE user_id = ?1').bind(uid).all()).results || []).map((r) => r.source_id));
@@ -410,7 +410,12 @@ export async function setPingsFor(io, cfg, uid, off, { roles = null, name = null
   const { env } = io, now = io.now();
   const row = await getPicks(env, cfg.gid, uid);
   let picks = readPicks(row);
-  if (off && Array.isArray(roles)) picks = derivePicks(cfg, picks, roles.map(String));
+  // the roles they hold NOW, from Discord (an interaction's copy can be stale after a quick second press); when it
+  // can't be read, reconcileRoles reads again (or the member stays "to fix" and the heal pass finishes it)
+  const m = await patient(io.dc, 'GET', `/guilds/${cfg.gid}/members/${uid}`, undefined, { nap: io.sleep, budget: { left: io.cap ?? 20000 } });
+  if (m.ok && Array.isArray(m.data?.roles)) roles = m.data.roles.map(String);
+  else roles = null;
+  if (off && Array.isArray(roles)) picks = derivePicks(cfg, picks, roles);
   const save = env.DB.prepare(`INSERT INTO panel_picks (guild_id, user_id, name, picks, pings_off, first_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
     ON CONFLICT (guild_id, user_id) DO UPDATE SET name = COALESCE(?3, name), picks = ?4, pings_off = ?5, updated_at = ?7`)
     .bind(cfg.gid, uid, name ? clip(name, 80) : null, JSON.stringify([...picks]), off ? 1 : 0, row?.first_at ?? null, now);
