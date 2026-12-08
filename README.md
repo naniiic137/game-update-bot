@@ -54,7 +54,7 @@ Three commands: `/updates` (admins), `/mysettings` and `/games` (everyone). Ever
 | `/updates dm [game]` | Anyone in DMs; admins in servers | Your own DM updates: toggle one game, or get menus, a private page and a **Send me a test DM** button. |
 | `/updates help` | Anyone in DMs; admins in servers | A short guide. |
 | `/games` | Everyone | In a server: your own picks (a menu with every game on the picker and All games, and a **DM me my games** button). The picker's **Pick my games** button opens the same menu. In DMs with PatchPing: your DM games (like `/updates dm`). |
-| `/mysettings` | Everyone | The same as `/games`, plus DMs from PatchPing on or off (every server) and **My DM games**. See "For members" above. |
+| `/mysettings [dms:on/off]` | Everyone | The same as `/games`, plus DMs from PatchPing on or off (every server), **My DM games** (with an **Unmute a game** menu for muted games) and, in a server without PatchPing, your DM settings. `dms:off` / `dms:on` turns every DM off or on as a command. See "For members" above. |
 
 ## The game picker
 

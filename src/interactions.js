@@ -21,7 +21,7 @@ import {
   ensureGuild, getGuild, setGuildChannel, serverGames, setSub, setEnabledMany, customCount, addGame, getSource,
   ensureDmUser, userGames, setDm, setDmMany, failuresOf, cooldown, LIMITS,
 } from './store.js';
-import { sendDm, dmsOff, setDmsOff, muteGame, unmuteGame, mutedGames, gameName, OFF_TEXT, onButton, STOP_ID, ON_ID, SETTINGS_ID, muteId, unmuteId } from './dm.js';
+import { sendDm, dmsOff, setDmsOff, muteGame, unmuteGame, mutedList, gameName, OFF_TEXT, onButton, STOP_ID, ON_ID, SETTINGS_ID, UNMUTES_ID, muteId, unmuteId } from './dm.js';
 import { clip, safe, parse, MINUTE } from './util.js';
 
 const EPHEMERAL = 64, COLOR = 0x5865f2, TEXT = new Set([0, 5]);
@@ -84,14 +84,17 @@ async function gamesMessage(env, gid) {
     components: gameMenus(games, 'g'),
   };
 }
-async function dmMessage(env, uid, gid, { off = false, note = '' } = {}) {
+// their DM games: the text, the game menus (at most 5 rows) and their muted games ([{ id, name }]); dmView() lays
+// out the rows (the menus first, then the buttons, then "Unmute" when there is room) and says what it had to leave out
+async function dmMessage(env, uid, gid, { off = false, note = '', menus = null, muted = null, buttons = true, unmute = true } = {}) {
   const games = await userGames(env, uid, gid);
-  const muted = await mutedGames(env, uid);
+  muted = muted || (await mutedList(env, uid));
   const head = off ? '🔕 **DMs from PatchPing are off** (every server): nothing is sent to you. Your games below are kept for when you turn DMs back on.\n' : '';
-  const mutedLine = muted.length ? `\n**Muted:** ${clip(muted.map((id) => gameName(id, games.find((g) => g.id === id)?.name)).join(', '), 300)} (pick one in the menu to get it again)` : '';
+  const mutedLine = muted.length ? `\n**Muted:** ${safe(clip(muted.map((x) => x.name).join(', '), 300))} (${unmute ? 'pick one under **Unmute a game** to get it back' : 'press **Undo** under its DM to get it back'})` : '';
+  const sw = buttons ? 'Every DM has a **Stop these DMs** button.' : `Too many games for buttons here: \`/mysettings dms:${off ? 'on' : 'off'}\` turns all DMs ${off ? 'back on' : 'off'}.`;
   return {
-    content: clip(`${note ? note + '\n' : ''}${head}**Your DM updates** (only you see this).\n**On:** ${onList(games)}${mutedLine}\nPick games in the menus. DMs only arrive while your DMs are open to the bot (you share a server with it, or you added it to your apps). Not sure? Press **Send me a test DM**. Every DM has a **Stop these DMs** button.`, 1900),
-    components: gameMenus(games, 'd'),
+    content: clip(`${note ? note + '\n' : ''}${head}**Your DM updates** (only you see this).\n**On:** ${onList(games)}${mutedLine}\nPick games in the menus. DMs only arrive while your DMs are open to the bot (you share a server with it, or you added it to your apps). ${buttons && !off ? 'Not sure? Press **Send me a test DM**. ' : ''}${sw}`, 1900),
+    components: menus || gameMenus(games, 'd'),
   };
 }
 // DMs from PatchPing on or off (every server): the one button for it in the settings answers
@@ -378,9 +381,12 @@ function noPickerMessage(manager, off) {
   return { content: `${text}\n**DMs from PatchPing:** ${off ? '🔕 off, from every server' : '🔔 on'}`, components: [{ type: 1, components: [dmSwitch(off), { type: 2, custom_id: MY_DM_ID, style: 2, label: 'My DM games', emoji: { name: '📬' } }] }] };
 }
 // what /mysettings shows here and now: { content, components } (a server: their picks there; DMs: their DM games)
-async function settingsView(env, i, origin, note = '') {
+// dmGames: the answer being redrawn is their DM games ("My DM games"), so it stays that
+const NOT_HERE_NOTE = "PatchPing isn't in this server, so there are no game roles to pick here. These are your DM settings.";
+async function settingsView(env, i, origin, note = '', { dmGames = false } = {}) {
   const gid = i.guild_id || null, uid = userOf(i), off = await dmsOff(env, uid);
-  if (!gid || !installedHere(i)) return dmView(env, uid, gid && installedHere(i) ? gid : null, siteOf(env, origin), { off, note });
+  if (gid && !installedHere(i)) return dmView(env, uid, null, siteOf(env, origin), { off, note: [note, NOT_HERE_NOTE].filter(Boolean).join('\n') });
+  if (!gid || dmGames) return dmView(env, uid, gid, siteOf(env, origin), { off, note });
   const cfg = await panelConfig(env, gid);
   if (!cfg.games.length) { const m = noPickerMessage(canManage(i), off); return { ...m, content: (note ? note + '\n' : '') + m.content }; }
   const row = await getPicks(env, gid, uid);
@@ -391,9 +397,19 @@ async function settingsView(env, i, origin, note = '') {
 // message (the picker itself never changes)
 async function gamesCommand(env, i, origin) {
   const gid = i.guild_id || null, uid = userOf(i);
-  if (!gid) return i.type === 3 ? reply('This button is out of date. Run `/mysettings` again.') : dmCommand(env, i, {}, uid, null, siteOf(env, origin)); // in DMs: their DM games
-  if (!installedHere(i)) return notHere(env, gid);
-  return reply('', await settingsView(env, i, origin));
+  // /mysettings dms:on|off: all DMs from PatchPing on or off, as a command too (for when there's no room for the button)
+  const dms = i.type === 2 ? (i.data?.options || []).find((x) => x.name === 'dms')?.value : null;
+  let note = '';
+  if (dms === 'on' || dms === 'off') {
+    await setDmsOff(env, uid, dms === 'off');
+    note = dms === 'off' ? "🔕 **Done: PatchPing won't DM you any more**, from any server. `/mysettings dms:on` turns them back on." : '🔔 **DMs from PatchPing are on again.**';
+  }
+  if (!gid) {
+    if (i.type === 3) return reply('This button is out of date. Run `/mysettings` again.');
+    await ensureDmUser(env, uid);
+    return reply('', await dmView(env, uid, null, siteOf(env, origin), { note })); // in DMs: their DM games
+  }
+  return reply('', await settingsView(env, i, origin, note)); // (a server without PatchPing in it: their DM settings)
 }
 async function memberComponent(env, i, ctx) {
   const gid = i.guild_id || null, uid = userOf(i);
@@ -438,8 +454,17 @@ async function dmButton(env, i, origin) {
   const uid = userOf(i), cid = i.data?.custom_id || '';
   if (!uid) return reply('Something went wrong. Please try again.');
   const inPlace = (Number(i.message?.flags || 0) & EPHEMERAL) !== 0;
+  // the pressed answer is their DM games ("My DM games", /updates dm): redrawn as that, not as their server picks
+  const dmGames = (i.message?.components || []).some((r) => (r.components || []).some((c) => /^d:(cat|own):\d$/.test(c.custom_id || '') || c.custom_id === 'dmtest' || c.custom_id === UNMUTES_ID));
   const settingsBtn = { type: 2, style: 2, custom_id: SETTINGS_ID, label: 'Change my games', emoji: { name: '⚙️' } };
-  const answer = async (note, buttons) => (inPlace ? updateMsg('', await settingsView(env, i, origin, note)) : reply(note, { components: [{ type: 1, components: [...buttons, settingsBtn] }] }));
+  const answer = async (note, buttons) => (inPlace ? updateMsg('', await settingsView(env, i, origin, note, { dmGames })) : reply(note, { components: [{ type: 1, components: [...buttons, settingsBtn] }] }));
+  if (cid === UNMUTES_ID) { // "Unmute a game" (the select in their DM games): only games they really muted
+    const values = (Array.isArray(i.data.values) ? i.data.values.map(String) : []).slice(0, 25);
+    const back = [];
+    for (const sid of values) if (await unmuteGame(env, uid, sid)) back.push(sid);
+    const names = (await Promise.all(back.map(async (sid) => gameName(sid, (await getSource(env, sid))?.name)))).join(', ');
+    return updateMsg('', await settingsView(env, i, origin, back.length ? `🔔 Back in your DMs: **${safe(names)}**.` : 'Nothing to unmute.', { dmGames: true }));
+  }
   if (cid === STOP_ID) {
     await setDmsOff(env, uid, true);
     return answer("🔕 **Done: PatchPing won't DM you any more**, from any server. Your games are kept, so you can turn DMs back on any time (the button below, or `/mysettings`).", [onButton().components[0]]);
@@ -450,7 +475,7 @@ async function dmButton(env, i, origin) {
     return answer(`🔔 **DMs from PatchPing are on again.**${n ? '' : " You don't get any game in your DMs yet: press **Change my games**."}`, [{ type: 2, style: 4, custom_id: STOP_ID, label: 'Stop these DMs', emoji: { name: '🔕' } }]);
   }
   if (cid === SETTINGS_ID) {
-    const view = await settingsView(env, i, origin);
+    const view = await settingsView(env, i, origin, '', { dmGames });
     return inPlace ? updateMsg('', view) : reply('', view);
   }
   const m = /^dm:(mute|unmute):([\w:.-]{1,80})$/.exec(cid);
@@ -463,7 +488,7 @@ async function dmButton(env, i, origin) {
     await muteGame(env, uid, sid);
     return answer(`🔇 **${name} muted**: no more ${name} DMs. Your other games still come.`, [{ type: 2, style: 3, custom_id: unmuteId(sid), label: 'Undo', emoji: { name: '↩️' } }, { type: 2, style: 4, custom_id: STOP_ID, label: 'Stop all DMs', emoji: { name: '🔕' } }]);
   }
-  await unmuteGame(env, uid, sid);
+  if (!(await unmuteGame(env, uid, sid))) return reply(`**${name}** isn't muted. Use \`/mysettings\` to see your DM games.`); // an old Undo, pressed twice
   return answer(`🔔 **${name}** DMs are back on.`, [{ type: 2, style: 2, custom_id: muteId(sid), label: clip(`Mute ${gameName(sid, src.name)}`, 80), emoji: { name: '🔇' } }]);
 }
 
@@ -602,8 +627,13 @@ async function dmCommand(env, i, o, uid, gid, site) {
 // their DM games (menus "d:..."), DMs on or off, their page, a test DM → { content, components }
 async function dmView(env, uid, gid, site, { off, note = '' } = {}) {
   if (off === undefined) off = await dmsOff(env, uid);
-  const m = await dmMessage(env, uid, gid, { off, note });
-  const comps = [...m.components].slice(0, 4);
+  // rows: every game menu (never dropped), then the buttons, then "Unmute a game" while there is room (5 rows at most)
+  const menus = gameMenus(await userGames(env, uid, gid), 'd'), muted = await mutedList(env, uid);
+  const withButtons = menus.length < 5, withUnmute = muted.length > 0 && menus.length < 4;
+  const m = await dmMessage(env, uid, gid, { off, note, menus, muted, buttons: withButtons, unmute: withUnmute });
+  const comps = [...m.components];
+  if (withUnmute) comps.push({ type: 1, components: [{ type: 3, custom_id: UNMUTES_ID, min_values: 1, max_values: Math.min(25, muted.length), placeholder: 'Unmute a game (back to your DMs)', options: muted.slice(0, 25).map((x) => ({ label: clip(x.name, 100), value: x.id, emoji: { name: '🔇' } })) }] });
+  if (!withButtons) return { content: m.content, components: comps };
   const buttons = [];
   if (env.LINK_SECRET) {
     const u = await env.DB.prepare('SELECT link_gen FROM dm_users WHERE user_id = ?1').bind(uid).first();
@@ -611,7 +641,7 @@ async function dmView(env, uid, gid, site, { off, note = '' } = {}) {
   }
   if (!off) buttons.push({ type: 2, style: 2, label: 'Send me a test DM', custom_id: 'dmtest', emoji: { name: '\u{1f9ea}' } });
   buttons.push(dmSwitch(off));
-  comps.push({ type: 1, components: buttons });
+  comps.splice(menus.length, 0, { type: 1, components: buttons }); // the buttons right under the menus
   return { content: m.content, components: comps };
 }
 

@@ -12,6 +12,7 @@ import { LOCK_GRACE, ALL } from '../src/panel.js';
 import { STOP_ID, ON_ID, SETTINGS_ID, muteId, unmuteId } from '../src/dm.js';
 import { resend, summaryText } from '../src/latest.js';
 import { makeDiscord } from '../src/discord.js';
+import { RUN } from '../src/checker.js';
 
 const T0 = Date.parse('2026-12-05T20:01:00Z'), MIN = 60000, STEP = 16 * MIN;
 const opt = (name, value, type = 3) => ({ type, name, value });
@@ -20,9 +21,9 @@ const dmsTo = (w, user) => w.discord.messages.filter((m) => m.dmUser === user);
 const lastDmTo = (w, user) => dmsTo(w, user).at(-1);
 const buttonIds = (m) => (m.components || []).flatMap((r) => r.components || []).map((c) => c.custom_id).filter(Boolean);
 // a button pressed by someone: in their DMs (no server: i.user) or in a server (i.member)
-const press = (w, custom_id, { user = MEMBER, guild = null, flags = 0, perms = NOTHING } = {}) =>
-  w.post({ ...w.payload({ type: 3, custom_id, user, guild, perms, message: { id: '990000000000000001', flags } }), data: { custom_id, component_type: 2 } });
-const command = (w, name, { user = MEMBER, guild = null, perms = NOTHING } = {}) => w.post({ ...w.payload({ user, guild, perms }), data: { id: 'c9', name, type: 1 } });
+const press = (w, custom_id, { user = MEMBER, guild = null, flags = 0, perms = NOTHING, components = [], values } = {}) =>
+  w.post({ ...w.payload({ type: 3, custom_id, user, guild, perms, message: { id: '990000000000000001', flags, components } }), data: { custom_id, component_type: values ? 3 : 2, ...(values ? { values } : {}) } });
+const command = (w, name, { user = MEMBER, guild = null, perms = NOTHING, installed = true, options } = {}) => w.post({ ...w.payload({ user, guild, perms, installed }), data: { id: 'c9', name, type: 1, ...(options ? { options } : {}) } });
 const content = (w, r) => (r.json.type === 5 || r.json.type === 6 ? w.lastEdit().content : r.json.data.content);
 
 // a new CS2 update (n = 1, 2, ...): the cron posts it to everyone following CS2
@@ -358,5 +359,135 @@ describe('migration 0007 is additive', () => {
     await cs2Update(w, 1);
     assert.equal(dmsTo(w, MEMBER).length, 1);
     assert.equal(w.rows('SELECT COUNT(*) AS n FROM dm_prefs')[0].n, 0);
+  });
+});
+
+// 08/12, the independent check (L1-L8)
+describe('follow-ups from the review', () => {
+  const ownFeeds = (w, user, n) => { // n added games (feeds) this person follows in DMs
+    for (let k = 0; k < n; k++) {
+      const id = `rss:${String(k).padStart(16, '0')}`;
+      w.db.db.prepare("INSERT INTO sources (id, kind, name, config, created_at) VALUES (?, 'rss', ?, '{}', 0)").run(id, `Feed ${k}`);
+      w.db.db.prepare('INSERT INTO dm_subs (user_id, source_id, created_at) VALUES (?, ?, 0)').run(user, id);
+    }
+  };
+  const ids = (data) => data.components.flatMap((r) => r.components).map((c) => c.custom_id).filter(Boolean);
+
+  test('L1: /mysettings in a server where PatchPing isn\'t (only added to their account): their DM settings, not the admins\' "add PatchPing" answer', async () => {
+    const w = await world();
+    const r = await command(w, 'mysettings', { user: PLAYER, guild: G, installed: false });
+    assert.equal(r.json.type, 4);
+    assert.match(r.json.data.content, /PatchPing isn't in this server, so there are no game roles to pick here/);
+    assert.match(r.json.data.content, /Your DM updates/);
+    assert.ok(ids(r.json.data).includes(STOP_ID));
+    const g = await command(w, 'games', { user: PLAYER, guild: G, installed: false });
+    assert.match(g.json.data.content, /Your DM updates/);
+  });
+  test('L2: "Stop all DMs" pressed on "My DM games" (in a server) redraws their DM games, not their server picks', async () => {
+    const w = await world();
+    await ownerServer(w);
+    w.discord.members[G][PLAYER] = [];
+    await w.cmd('panel', []);
+    const d = await press(w, 'm:mydm', { user: PLAYER, guild: G, flags: 64 });
+    const s = await press(w, STOP_ID, { user: PLAYER, guild: G, flags: 64, components: d.json.data.components });
+    assert.equal(s.json.type, 7);
+    assert.match(s.json.data.content, /won't DM you any more/);
+    assert.match(s.json.data.content, /Your DM updates/);
+    assert.doesNotMatch(s.json.data.content, /Your games here/);
+    assert.equal(s.json.data.components[0].components[0].custom_id, 'd:cat:0');
+    // and on their server settings it stays the server settings
+    const m = await command(w, 'mysettings', { user: PLAYER, guild: G });
+    const on = await press(w, ON_ID, { user: PLAYER, guild: G, flags: 64, components: m.json.data.components });
+    assert.match(on.json.data.content, /Your games here/);
+  });
+  test('L3: more than 75 added games: every menu is kept, the buttons give way, and the text says `/mysettings dms:off`; that works', async () => {
+    const w = await world();
+    ownFeeds(w, MEMBER, 80);
+    let r = await command(w, 'mysettings', { user: MEMBER });
+    assert.equal(r.json.data.components.length, 5);
+    assert.ok(r.json.data.components.every((row) => row.components[0].type === 3), 'five game menus, no button row');
+    assert.equal(r.json.data.components.at(-1).components[0].custom_id, 'd:own:3');
+    assert.match(r.json.data.content, /`\/mysettings dms:off` turns all DMs off/);
+    r = await command(w, 'mysettings', { user: MEMBER, options: [{ type: 3, name: 'dms', value: 'off' }] });
+    assert.match(r.json.data.content, /PatchPing won't DM you any more/);
+    assert.match(r.json.data.content, /`\/mysettings dms:on` turns all DMs back on/);
+    assert.equal(w.rows('SELECT off FROM dm_prefs WHERE user_id = ?', MEMBER)[0].off, 1);
+    r = await command(w, 'mysettings', { user: MEMBER, options: [{ type: 3, name: 'dms', value: 'on' }] });
+    assert.equal(w.rows('SELECT off FROM dm_prefs WHERE user_id = ?', MEMBER)[0].off, 0);
+  });
+  test('L4: a muted added game shows its name (not its id) and can be unmuted from an "Unmute a game" menu', async () => {
+    const w = await world();
+    w.db.db.prepare("INSERT INTO sources (id, kind, name, config, created_at) VALUES ('rss:ab12ab12ab12ab12', 'rss', 'Patch Blog', '{}', 0)").run();
+    w.db.db.prepare("INSERT INTO dm_subs (user_id, source_id, created_at) VALUES (?, 'rss:ab12ab12ab12ab12', 0)").run(MEMBER);
+    await press(w, muteId('rss:ab12ab12ab12ab12'));
+    const r = await command(w, 'mysettings', { user: MEMBER });
+    assert.match(r.json.data.content, /\*\*Muted:\*\* Patch Blog \(pick one under \*\*Unmute a game\*\*/);
+    assert.doesNotMatch(r.json.data.content, /rss:ab12/);
+    const menu = r.json.data.components.find((row) => row.components[0].custom_id === 'dm:unmutes').components[0];
+    assert.deepEqual(menu.options.map((o) => [o.label, o.value]), [['Patch Blog', 'rss:ab12ab12ab12ab12']]);
+    const u = await press(w, 'dm:unmutes', { flags: 64, components: r.json.data.components, values: ['rss:ab12ab12ab12ab12', 'cs2'] });
+    assert.equal(u.json.type, 7);
+    assert.match(u.json.data.content, /Back in your DMs: \*\*Patch Blog\*\*/);
+    assert.deepEqual(w.rows('SELECT source_id FROM dm_subs WHERE user_id = ?', MEMBER).map((x) => x.source_id), ['rss:ab12ab12ab12ab12'], 'cs2 was never muted: not added');
+    assert.ok(!ids(u.json.data).includes('dm:unmutes'), 'nothing muted any more: no menu');
+    // no room (4 menus): no Unmute menu, and the text doesn't promise one
+    const w2 = await world();
+    ownFeeds(w2, MEMBER, 60);
+    w2.db.db.prepare("INSERT INTO dm_mutes (user_id, source_id, created_at) VALUES (?, 'rss:0000000000000001', 0)").run(MEMBER);
+    const r2 = await command(w2, 'mysettings', { user: MEMBER });
+    assert.ok(!ids(r2.json.data).includes('dm:unmutes'));
+    assert.match(r2.json.data.content, /press \*\*Undo\*\* under its DM/);
+    assert.ok(ids(r2.json.data).includes(STOP_ID), 'the buttons still fit');
+  });
+  test('L5: the website\'s Test my DMs with DMs off: refused before the 30-second wait is used up', async () => {
+    const w = await world();
+    await press(w, STOP_ID);
+    const t = await w.link('u', MEMBER);
+    assert.equal((await w.api('/api/me/test', { token: t, method: 'POST', body: {} })).status, 409);
+    assert.equal(w.rows("SELECT COUNT(*) AS n FROM cooldowns WHERE k LIKE 'dmtest:%'")[0].n, 0);
+    await w.api('/api/me/dms', { token: t, method: 'POST', body: { on: true } });
+    assert.equal((await w.api('/api/me/test', { token: t, method: 'POST', body: {} })).status, 200, 'right away');
+  });
+  test('L6: a Stop pressed while a cron run is sending counts before that person\'s DM', async () => {
+    const w = await world();
+    await ownerServer(w);
+    await w.cmd('dm', [opt('game', 'cs2')], { guild: null, user: MEMBER });
+    await w.cmd('dm', [opt('game', 'cs2')], { guild: null, user: FRIEND });
+    await w.cron(T0);
+    const old = RUN.gateEvery;
+    RUN.gateEvery = 0; // read the switches again before every DM (the real run: when it is 5 s old)
+    const handle = w.discord.handle;
+    let first = null;
+    w.discord.handle = async (method, path, body, headers) => {
+      const r = await handle(method, path, body, headers);
+      if (!first && method === 'POST' && /^\/channels\/8\d+\/messages$/.test(path)) { // the first DM went out: the other person presses Stop now
+        first = w.discord.dmUser[path.split('/')[2]];
+        w.db.db.prepare('INSERT INTO dm_prefs (user_id, off, updated_at) VALUES (?, 1, 0)').run(first === MEMBER ? FRIEND : MEMBER);
+      }
+      return r;
+    };
+    try { news = null; await cs2Update(w, 1); } finally { RUN.gateEvery = old; w.discord.handle = handle; }
+    assert.ok(first);
+    assert.equal(w.discord.messages.filter((m) => m.dmUser).length, 1, 'only the first one');
+    assert.equal(w.rows("SELECT status FROM deliveries WHERE kind = 'dm' AND target = ?", first === MEMBER ? FRIEND : MEMBER)[0].status, 'dropped');
+  });
+  test('L7: "Undo" (unmute) for a game they never muted, or pressed twice: changes nothing', async () => {
+    const w = await world();
+    const r = await press(w, unmuteId('cs2'));
+    assert.match(r.json.data.content, /isn't muted/);
+    assert.equal(w.rows('SELECT COUNT(*) AS n FROM dm_subs')[0].n, 0, 'not added to their DMs');
+    await w.cmd('dm', [opt('game', 'cs2')], { guild: null, user: MEMBER });
+    await press(w, muteId('cs2'));
+    assert.match((await press(w, unmuteId('cs2'))).json.data.content, /DMs are back on/);
+    await w.cmd('dm', [opt('game', 'cs2')], { guild: null, user: MEMBER }); // they turn it off by hand
+    assert.match((await press(w, unmuteId('cs2'))).json.data.content, /isn't muted/);
+    assert.equal(w.rows('SELECT COUNT(*) AS n FROM dm_subs')[0].n, 0, 'the old Undo doesn\'t bring it back');
+  });
+  test('L8: the picker says why a 📩 reaction can disappear and how to turn DMs back on', async () => {
+    const w = await world();
+    await ownerServer(w);
+    await w.cmd('panel', []);
+    const p = w.rows('SELECT * FROM panels WHERE guild_id = ?', G)[0];
+    assert.match(w.discord.messages.find((m) => m.id === p.message_id).embeds[0].description, /Reaction removed\? Your DMs are off or closed: `\/mysettings` turns them back on/);
   });
 });

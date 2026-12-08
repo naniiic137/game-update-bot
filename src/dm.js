@@ -9,7 +9,7 @@
 import { BY_ID } from './catalog.js';
 import { clip } from './util.js';
 
-export const STOP_ID = 'dm:stop', ON_ID = 'dm:on', SETTINGS_ID = 'dm:settings';
+export const STOP_ID = 'dm:stop', ON_ID = 'dm:on', SETTINGS_ID = 'dm:settings', UNMUTES_ID = 'dm:unmutes';
 export const muteId = (sid) => `dm:mute:${sid}`;
 export const unmuteId = (sid) => `dm:unmute:${sid}`;
 const fits = (id) => id.length <= 100; // Discord: custom_id is at most 100 characters
@@ -28,7 +28,12 @@ export async function setDmsOff(env, uid, off, now = Date.now()) {
 }
 
 // ---- muting one game (a button on that game's update DM)
-export const mutedGames = async (env, uid) => (((await env.DB.prepare('SELECT source_id FROM dm_mutes WHERE user_id = ?1').bind(uid).all()).results) || []).map((r) => r.source_id);
+export const mutedGames = async (env, uid) => (await mutedList(env, uid)).map((r) => r.id);
+// their muted games with a name to show: the catalogue's short name, else the source's own name → [{ id, name }]
+export async function mutedList(env, uid) {
+  const rows = ((await env.DB.prepare('SELECT m.source_id, o.name FROM dm_mutes m LEFT JOIN sources o ON o.id = m.source_id WHERE m.user_id = ?1 ORDER BY m.created_at, m.source_id').bind(uid).all()).results) || [];
+  return rows.map((r) => ({ id: r.source_id, name: gameName(r.source_id, r.name) }));
+}
 export async function muteGame(env, uid, sid, now = Date.now()) {
   await env.DB.batch([
     env.DB.prepare('INSERT OR IGNORE INTO dm_mutes (user_id, source_id, created_at) VALUES (?1, ?2, ?3)').bind(uid, sid, now),
@@ -36,15 +41,42 @@ export async function muteGame(env, uid, sid, now = Date.now()) {
     env.DB.prepare("UPDATE deliveries SET status = 'dropped', error = 'the person muted this game' WHERE status = 'queued' AND kind = 'dm' AND target = ?1 AND update_id IN (SELECT id FROM updates WHERE source_id = ?2)").bind(uid, sid),
   ]);
 }
-// Undo: the mute goes and the game comes back to their DMs
+// Undo: the mute goes and the game comes back to their DMs. Only a game they really muted (a dm_mutes row): an old or
+// made-up "Unmute" button changes nothing. → true when it was muted
 export async function unmuteGame(env, uid, sid, now = Date.now()) {
-  await env.DB.batch([
+  const [, del] = await env.DB.batch([
+    env.DB.prepare('INSERT OR IGNORE INTO dm_subs (user_id, source_id, created_at) SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM sources WHERE id = ?2) AND EXISTS (SELECT 1 FROM dm_mutes WHERE user_id = ?1 AND source_id = ?2)').bind(uid, sid, now),
     env.DB.prepare('DELETE FROM dm_mutes WHERE user_id = ?1 AND source_id = ?2').bind(uid, sid),
-    env.DB.prepare('INSERT OR IGNORE INTO dm_subs (user_id, source_id, created_at) SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM sources WHERE id = ?2)').bind(uid, sid, now),
   ]);
+  return (del?.meta?.changes || 0) > 0;
 }
 // a game turned on in their DM games by hand lifts its mute (store.js setDm / setDmMany)
 export const unmuteStmt = (env, uid, sid) => env.DB.prepare('DELETE FROM dm_mutes WHERE user_id = ?1 AND source_id = ?2').bind(uid, sid);
+
+// ---- the cron's view of the switches for one run (src/checker.js deliver): read with the outbox (no query per DM),
+// then read again right before a DM whenever the last read is older than `every` ms, so a Stop pressed while a run
+// is sending counts within seconds (at most a couple of small queries per run: the free plan counts them).
+// due = the outbox rows (kind, target, source_id, dm_off, dm_muted) → async (uid, sid) → true = don't send
+export function dmGate(env, due, { every = 5000, clock = Date.now } = {}) {
+  const dms = due.filter((d) => d.kind === 'dm');
+  const users = [...new Set(dms.map((d) => d.target))].slice(0, 90);
+  let off = new Set(dms.filter((d) => d.dm_off).map((d) => d.target));
+  let muted = new Set(dms.filter((d) => d.dm_muted).map((d) => `${d.target}|${d.source_id}`));
+  let at = clock();
+  return async (uid, sid) => {
+    if (users.length && clock() - at >= every) {
+      const ph = users.map((_, n) => '?' + (n + 1)).join(', ');
+      const [a, b] = await env.DB.batch([
+        env.DB.prepare(`SELECT user_id FROM dm_prefs WHERE off = 1 AND user_id IN (${ph})`).bind(...users),
+        env.DB.prepare(`SELECT user_id, source_id FROM dm_mutes WHERE user_id IN (${ph})`).bind(...users),
+      ]);
+      off = new Set((a.results || []).map((r) => r.user_id));
+      muted = new Set((b.results || []).map((r) => `${r.user_id}|${r.source_id}`));
+      at = clock();
+    }
+    return off.has(uid) || muted.has(`${uid}|${sid}`);
+  };
+}
 
 // ---- the buttons under every DM
 export const gameName = (id, name = null) => BY_ID.get(id)?.short || BY_ID.get(id)?.name || name || id;

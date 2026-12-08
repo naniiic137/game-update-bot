@@ -114,7 +114,7 @@ export function panelEmbed(cfg) {
   const lines = cfg.games.map((x) => `${emojiShow(x.emoji)}  **${safe(x.short || x.name)}** · <@&${x.role}>`);
   const extra = [];
   if (cfg.allRole) extra.push(`${emojiShow(cfg.allEmoji)}  **All games** · <@&${cfg.allRole}> (every update)`);
-  if (cfg.dm) extra.push(`${emojiShow(cfg.dmEmoji)}  **DM me too**: also get the games you pick in your DMs (every DM has a **Stop these DMs** button)`);
+  if (cfg.dm) extra.push(`${emojiShow(cfg.dmEmoji)}  **DM me too**: also get the games you pick in your DMs (every DM has a **Stop these DMs** button). Reaction removed? Your DMs are off or closed: \`/mysettings\` turns them back on`);
   const how = cfg.lock ? `🔒 **You pick once.** Your picks are final ${LOCK_GRACE / MINUTE} minutes after your first reaction; to change them later, ask the staff.` : 'Remove a reaction to stop that game.';
   // 08/12: where a member changes their own things (games, DMs on or off)
   const mine = `⚙️ **Your settings** (your games, DMs on or off): type \`/mysettings\` anywhere, or press **Pick my games**.${cfg.lock ? ' Turning DMs on or off always works, even when picks are locked.' : ''}`;

@@ -19,8 +19,12 @@ describe('the command definition', () => {
       assert.equal(c.default_member_permissions, undefined, `/${c.name}: every member sees it`);
       assert.deepEqual(c.contexts, [0, 1, 2]);
       assert.deepEqual(c.integration_types, [0, 1]);
-      assert.ok(c.description.length <= 100 && !c.options);
+      assert.ok(c.description.length <= 100);
     }
+    assert.equal(COMMANDS[1].options, undefined, '/games: no options');
+    const dms = COMMANDS[2].options; // /mysettings dms:on|off (optional)
+    assert.deepEqual(dms.map((o) => [o.name, o.type, !!o.required, o.choices.map((c) => c.value)]), [['dms', 3, false, ['on', 'off']]]);
+    assert.ok(dms[0].description.length <= 100);
     assert.deepEqual(COMMAND.options.find((s) => s.name === 'panel').options.map((o) => o.name), ['channel', 'lock', 'dm', 'ping_all', 'staff', 'repair', 'create']);
     assert.deepEqual(COMMAND.options.find((s) => s.name === 'setup').options.map((o) => o.name), ['channel', 'create', 'category']);
     assert.deepEqual(COMMAND.options.find((s) => s.name === 'ping').options.map((o) => o.name), ['game', 'role', 'make']);

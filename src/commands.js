@@ -95,5 +95,6 @@ export const MYSETTINGS_COMMAND = {
   type: 1,
   integration_types: [0, 1],
   contexts: [0, 1, 2],
+  options: [{ type: 3, name: 'dms', description: 'All DMs from PatchPing, from every server: on or off (empty = just show)', choices: ON_OFF }],
 };
 export const COMMANDS = [COMMAND, GAMES_COMMAND, MYSETTINGS_COMMAND];

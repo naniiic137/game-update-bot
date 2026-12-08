@@ -19,13 +19,14 @@ import { failureStmt, LIMITS } from './store.js';
 import { BY_ID } from './catalog.js';
 import { siteOf } from './site.js';
 import { postOf, recordStmt } from './latest.js';
-import { sendDm } from './dm.js';
+import { sendDm, dmGate } from './dm.js';
 import { parse, httpUrl, MINUTE, HOUR, DAY } from './util.js';
 
 export const RUN = {
   budget: 45, sourceBudget: 24, sourcesMax: 30, deliveriesMax: 80,
   perGuildRun: 5, perGuildHour: 20, perTargetRun: 3,
   tries: 5, maxAge: 24 * HOUR, every: LIMITS.every, maxBackoff: 2 * HOUR, reprimeAfter: 48 * HOUR, probeAfter: 3,
+  gateEvery: 5000, // 08/12: the DM switches are read again before a DM when the run is this old (src/dm.js dmGate)
 };
 
 const DUE = `SELECT s.* FROM sources s WHERE s.next_check <= ?1 AND (
@@ -109,6 +110,7 @@ export async function deliver(env, now, dc, budget, sum) {
   const hour = new Map(((await env.DB.prepare("SELECT COALESCE(guild_id, 'u:' || target) AS k, COUNT(*) AS n FROM deliveries WHERE status = 'sent' AND sent_at > ?1 GROUP BY k").bind(now - HOUR).all()).results || []).map((r) => [r.k, r.n]));
   const st = [], perGuild = new Map(), perTarget = new Map(), dead = new Map(), gone = new Set(), streak = new Map(), dmChannel = new Map();
   let stop = false;
+  const gate = dmGate(env, due, { every: RUN.gateEvery });
   const done = (d, status, error = null) => st.push(env.DB.prepare('UPDATE deliveries SET status = ?2, error = ?3, tries = tries + ?4, sent_at = CASE WHEN ?2 = \'sent\' THEN ?5 ELSE sent_at END WHERE id = ?1').bind(d.id, status, error, status === 'sent' || status === 'failed' ? 1 : 0, now));
   const later = (d, ms, error = null, tried = 1) => st.push(env.DB.prepare('UPDATE deliveries SET next_at = ?2, error = ?3, tries = tries + ?4 WHERE id = ?1').bind(d.id, now + ms, error, tried));
   const log = (d, error) => st.push(failureStmt(env, { guild: d.guild_id, user: d.kind === 'dm' ? d.target : null, source: d.source_id || null, target: d.kind === 'dm' ? null : d.target, error }, now));
@@ -125,9 +127,11 @@ export async function deliver(env, now, dc, budget, sum) {
     let r;
     if (d.kind === 'dm') {
       // 08/12: through src/dm.js (the person's "Stop these DMs" / "Mute <game>", and the buttons under the DM)
+      const off = await gate(d.target, d.source_id); // read again if the run is a few seconds old (a Stop pressed meanwhile)
+      if (off) { done(d, 'dropped', 'the person turned these DMs off'); sum.dropped++; continue; }
       const known = dmChannel.get(d.target) || d.dm_channel_id;
       if (!known && dc.calls + 2 > budget) break;
-      const s = await sendDm(env, dc, d.target, { embeds: [embed], allowed_mentions: { parse: [] } }, { channel: known, game: { id: d.source_id, name: d.game_name }, off: !!(d.dm_off || d.dm_muted) });
+      const s = await sendDm(env, dc, d.target, { embeds: [embed], allowed_mentions: { parse: [] } }, { channel: known, game: { id: d.source_id, name: d.game_name }, off });
       if (s.off) { done(d, 'dropped', 'the person turned these DMs off'); sum.dropped++; continue; }
       if (s.stage === 'open') {
         const o = s.res;
