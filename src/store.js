@@ -2,6 +2,7 @@
 import { CATALOG, BY_ID, BY_APPID, STEAM_PATCH_TITLE, ICON, ART, sourceLine } from './catalog.js';
 import { KINDS, steamApp, steamSearch, parseFeed, SourceError } from './sources.js';
 import { parse, clip, safeUrl, sha256hex, MINUTE } from './util.js';
+import { unmuteStmt } from './dm.js';
 
 export const LIMITS = { customPerServer: 25, every: 15 * MINUTE, failuresShown: 10, seenKept: 60 };
 
@@ -104,7 +105,7 @@ export async function setDm(env, uid, sid, on, now = Date.now()) {
   if (on) {
     if (BY_ID.has(sid)) await ensureCatalogSource(env, sid, now);
     else if (!(await getSource(env, sid))) return false;
-    await env.DB.prepare('INSERT OR IGNORE INTO dm_subs (user_id, source_id, created_at) VALUES (?1, ?2, ?3)').bind(uid, sid, now).run();
+    await env.DB.batch([env.DB.prepare('INSERT OR IGNORE INTO dm_subs (user_id, source_id, created_at) VALUES (?1, ?2, ?3)').bind(uid, sid, now), unmuteStmt(env, uid, sid)]); // on by hand = not muted
   } else await env.DB.prepare('DELETE FROM dm_subs WHERE user_id = ?1 AND source_id = ?2').bind(uid, sid).run();
   return true;
 }
@@ -112,7 +113,7 @@ export async function setDmMany(env, uid, map, now = Date.now()) {
   const st = [];
   for (const [sid, on] of Object.entries(map)) {
     const g = BY_ID.get(sid);
-    if (on) { if (g) st.push(ensureCatalogStmt(env, g, now)); st.push(env.DB.prepare('INSERT OR IGNORE INTO dm_subs (user_id, source_id, created_at) SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM sources WHERE id = ?2)').bind(uid, sid, now)); }
+    if (on) { if (g) st.push(ensureCatalogStmt(env, g, now)); st.push(env.DB.prepare('INSERT OR IGNORE INTO dm_subs (user_id, source_id, created_at) SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM sources WHERE id = ?2)').bind(uid, sid, now), unmuteStmt(env, uid, sid)); }
     else st.push(env.DB.prepare('DELETE FROM dm_subs WHERE user_id = ?1 AND source_id = ?2').bind(uid, sid));
   }
   if (st.length) await env.DB.batch(st);

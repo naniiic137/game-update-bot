@@ -115,7 +115,7 @@ describe('/updates panel create:True: the picker in its own read-only channel at
     const [ch] = pickerChannels(w);
     assert.ok(ch, 'made');
     assert.deepEqual([ch.type, ch.topic, ch.parent_id], [0, PICKER_TOPIC, CAT]);
-    assert.equal(PICKER_TOPIC, 'Pick the games you want updates for: react below, press Pick my games, or type /games anywhere.');
+    assert.equal(PICKER_TOPIC, 'Pick the games you want updates for: react below, press Pick my games, or type /mysettings anywhere (your games, DMs on or off).');
     assert.deepEqual(ch.permission_overwrites, [EVERYONE_OW, BOT_OW], 'members read, react and press; never type or make threads');
     assert.deepEqual(w.discord.positionCalls.at(-1), [{ id: ch.id, position: 0 }, { id: CH4, position: 1 }, { id: CH1, position: 2 }], 'first in the category, the others keep their order');
     const inCat = chans.filter((c) => c.parent_id === CAT).sort((a, b) => a.position - b.position).map((c) => c.id);

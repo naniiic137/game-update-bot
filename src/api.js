@@ -220,6 +220,7 @@ async function me(env, a, p, method, body, url) {
     if (!(await cooldown(env, 'dmtest:' + uid, TEST_GAP))) return json({ error: 'One test DM every 30 seconds, please.' }, 429);
     const gm = body.id ? (await userGames(env, uid)).find((g) => g.id === body.id) : null;
     const r = await sendTestDm(env, makeDiscord(env), uid, gm ? await sourceFor(env, gm.id) : null, siteOf(env, url.origin));
+    if (r.off) return json({ error: "Your DMs from PatchPing are off (you pressed Stop these DMs). Turn them back on with /mysettings in Discord, then try again.", off: true }, 409);
     return r.ok ? json({ ok: true }) : json({ error: r.error, closed: !!r.closed }, 502);
   }
   return json({ error: 'Not found.' }, 404);

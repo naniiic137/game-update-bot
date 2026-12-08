@@ -185,7 +185,7 @@ export const GENERIC_TEST = (at = Date.now()) => ({
   color: 0x5865f2, footer: { text: 'Test message' }, timestamp: iso(at),
 });
 // a test DM (/updates test where:dm, the personal page's "Test my DMs")
-export const DM_TEST_TEXT = '\u{1f9ea} **This is a test DM from PatchPing.** Nothing updated: this only checks that PatchPing can reach your DMs. Real updates for the games you follow in DMs look like the message below.';
+export const DM_TEST_TEXT = '\u{1f9ea} **This is a test DM from PatchPing.** Nothing updated: this only checks that PatchPing can reach your DMs. Real updates for the games you follow in DMs look like the message below.\nDon\'t want DMs from PatchPing? Press **Stop these DMs** below (one tap, every server). Change your games with `/mysettings`.';
 export const GENERIC_DM_TEST = (at = Date.now()) => ({
   title: '\u{1f9ea} TEST · PatchPing DMs work', description: 'Your DMs are open to PatchPing: game updates you follow with `/updates dm` will arrive here.',
   color: 0x5865f2, footer: { text: 'Test message' }, timestamp: iso(at),
