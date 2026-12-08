@@ -15,12 +15,19 @@ async function open(gid, btn) {
 }
 
 // round 2: "Leave server": a confirm right in the tile (nothing happens until "Yes, leave" is pressed). PatchPing
-// leaves the server; its settings are kept 30 days, so adding it back in that time restores them.
-function askLeave(g, tile, invite) {
+// leaves the server; its settings are kept 30 days, so adding it back in that time restores them. 08/12: the confirm
+// first lists what leaving deletes (the channels and roles PatchPing made there).
+async function askLeave(g, tile, invite) {
   if (tile.querySelector('.leave-box')) return;
-  const yes = h('button.btn.btn-danger.btn-small', { type: 'button', 'data-confirm-leave': g.id }, 'Yes, leave');
+  const box = h('div.leave-box', { role: 'alert' }, h('p', {}, 'Checking what PatchPing made there…'));
+  tile.append(box);
+  // 08/12: first, exactly what leaving deletes (only what PatchPing made itself)
+  let pv = null;
+  try { pv = await api('/api/session/leave', { method: 'POST', body: { guild: g.id, preview: true } }); } catch (e) { box.replaceChildren(h('p', {}, e.message)); return; }
+  const list = [...pv.plan.channels.map((c) => `Channel #${c}`), ...(pv.plan.roles ? [`${pv.plan.roles} role${pv.plan.roles === 1 ? '' : 's'} PatchPing made`] : []), ...(pv.plan.picker ? ['The game picker message'] : [])];
+  const yes = h('button.btn.btn-danger.btn-small', { type: 'button', 'data-confirm-leave': g.id }, list.length ? 'Delete these and leave' : 'Yes, leave');
   const no = h('button.btn.btn-ghost.btn-small', { type: 'button' }, 'Cancel');
-  const box = h('div.leave-box', { role: 'alert' }, h('p', {}, `PatchPing leaves ${g.name}: it stops posting there, the game picker stops, and DMs from that server stop. Its settings are kept 30 days: add it back before then and they come back.`), h('div.btn-row', {}, yes, no));
+  box.replaceChildren(h('p', {}, `Make PatchPing leave ${g.name}? ${pv.text}`), list.length ? h('ul', { style: 'margin:0 0 8px;padding-left:1.2em' }, ...list.map((x) => h('li', {}, x))) : null, h('div.btn-row', {}, yes, no));
   no.addEventListener('click', () => box.remove());
   yes.addEventListener('click', async () => {
     yes.disabled = true; no.disabled = true;
@@ -28,13 +35,12 @@ function askLeave(g, tile, invite) {
       const r = await api('/api/session/leave', { method: 'POST', body: { guild: g.id, confirm: true } });
       g.bot = false;
       const until = new Date(r.until).toLocaleDateString();
-      box.replaceChildren(h('p', { style: 'margin:0' }, `PatchPing left ${g.name}. Settings kept until ${until}.`));
+      box.replaceChildren(h('p', { style: 'margin:0' }, `PatchPing left ${g.name}. ${r.text ? r.text + ' ' : ''}Settings kept until ${until}.`));
       tile.querySelector('.tag').className = 'tag left'; tile.querySelector('.tag').textContent = 'PatchPing left';
       tile.querySelector('.btn-row').replaceChildren(h('a.btn.btn-ghost.btn-small', { href: invite(g.id), rel: 'noopener' }, 'Add PatchPing back'));
       toast(`PatchPing left ${g.name}`);
     } catch (e) { toast(e.message, true); yes.disabled = false; no.disabled = false; }
   });
-  tile.append(box);
 }
 
 (async () => {
