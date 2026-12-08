@@ -57,6 +57,7 @@ export const COMMAND = {
       { type: 3, name: 'lock', choices: ON_OFF },
       { type: 3, name: 'dm', choices: ON_OFF },
       { type: 3, name: 'ping_all', choices: ON_OFF },
+      { type: 3, name: 'button', choices: ON_OFF },
       { type: 8, name: 'staff' },
       { type: 5, name: 'repair' },
       { type: 5, name: 'create' },

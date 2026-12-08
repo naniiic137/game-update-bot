@@ -34,10 +34,10 @@ export function pickerSection(ctx) {
       h('div.msg', {}, h('div.ava', {}, h('span', { 'aria-hidden': 'true' }, 'P')),
         h('div', { style: 'min-width:0;flex:1' }, h('div.who', {}, 'PatchPing', h('span', {}, 'BOT')),
           h('div.embed', { style: '--c:#5865f2' }, h('div', { style: 'min-width:0' }, h('b', {}, '🎮 Pick your games'),
-            h('div.pv-sub', {}, 'React to get pinged when a game you play gets an update, or press Pick my games below.'), ...lines,
+            h('div.pv-sub', {}, (p.button ? 'React to get pinged when a game you play gets an update, or press Pick my games below.' : 'React to get pinged when a game you play gets an update.')), ...lines,
             h('div.pv-sub', {}, p.lock ? `🔒 You pick once (${p.lockMinutes} minutes), then ask the staff.` : 'Remove a reaction to stop that game.'))),
           h('div.rx-row', {}, ...rx.map((e) => h('span.rx', {}, emojiText(e), h('i', {}, '1')))),
-          h('div.pv-btn-row', {}, h('span.pv-btn', {}, '🎮 Pick my games')))));
+          (p.button ? h('div.pv-btn-row', {}, h('span.pv-btn', {}, '🎮 Pick my games')) : null))));
   }
   // a note from PatchPing (Discord markdown) as plain text: **bold** dropped, <#id> = the channel's name
   const plain = (s) => String(s || '').replace(/\*\*/g, '').replace(/<#(\d+)>/g, (_, id) => ctx.chName(id) || 'the channel');
@@ -141,6 +141,7 @@ export function pickerSection(ctx) {
     const settings = h('div.stack-tight', {},
       optRow('Lock picks', LOCK(p.lockMinutes), p.lock, 'lock'),
       optRow('"DM me" reaction', p.serverDmsOff ? 'Hidden for now: DMs from this server are off (Server switches above). This saves the choice for when they are on again.' : 'Members also get the games they pick in their DMs (only if their DMs are open; if not, the reaction is removed).', p.dm, 'dm'),
+      optRow('"Pick my games" button', 'A button under the picker that opens a private menu of games. Off: members just react (they can still type /mysettings).', p.button, 'button'),
       optRow('Ping All games in updates', 'Update posts mention the All games role along with the game\'s role.', p.pingAll, 'pingAll'),
       h('div.grid2', {},
         select('Picker channel', p.channel, channels, `Update channel${p.updateChannel ? ' (' + ctx.chName(p.updateChannel) + ')' : ''}`, (v) => save('/panel/settings', { channel: v }, 'Picker channel saved')),
@@ -168,7 +169,7 @@ export function pickerSection(ctx) {
     settings.prepend(ownRow);
     const counts = h('div.stats', {}, h('span.stat', {}, `${p.members} member${p.members === 1 ? '' : 's'} picked`), h('span.stat', {}, `${p.onAll} on All games`), h('span.stat', {}, `${p.dms} with DMs`));
     root.replaceChildren(
-      h('div.panel-head', {}, h('h2', { id: 'picker-h' }, 'Game picker'), status, pinTag, live, h('span.muted', { style: 'flex-basis:100%' }, 'A message where members react (or press Pick my games) to get a game\'s role. Members can also use /games. Picking every game = All games.')),
+      h('div.panel-head', {}, h('h2', { id: 'picker-h' }, 'Game picker'), status, pinTag, live, h('span.muted', { style: 'flex-basis:100%' }, 'A message where members react to get a game\'s role. Members can also use /games. Picking every game = All games.')),
       h('div.panel-body', {}, missing || '', shared || '',
         h('div.picker-grid', {}, h('div', { style: 'min-width:0' }, preview(p), counts), settings),
         h('div.btn-row', { style: 'margin-top:14px' }, post, mkCh, mkRoles, repair),

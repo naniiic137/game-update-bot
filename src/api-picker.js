@@ -25,7 +25,7 @@ async function view(env, gid, m, games = null) {
   const listener = await gatewayStatus(env);
   return {
     posted: !!cfg.message, channel: cfg.channel, message: cfg.message, updateChannel: cfg.updateChannel,
-    lock: cfg.lock, dm: cfg.dmSetting, dmShown: cfg.dm, serverDmsOff: cfg.serverDmsOff, pingAll: cfg.pingAll, allRole: cfg.allRole, staffRole: cfg.staffRole, allEmoji: cfg.allEmoji, dmEmoji: cfg.dmEmoji,
+    lock: cfg.lock, button: cfg.button, dm: cfg.dmSetting, dmShown: cfg.dm, serverDmsOff: cfg.serverDmsOff, pingAll: cfg.pingAll, allRole: cfg.allRole, staffRole: cfg.staffRole, allEmoji: cfg.allEmoji, dmEmoji: cfg.dmEmoji,
     cap: cfg.cap, lockMinutes: LOCK_GRACE / MINUTE, madeChannel: cfg.madeChannel,
     // 06/12: its own channel (made by PatchPing), pinned or why not, and whether update posts share its channel
     pickerChannel: cfg.pickerChannel, pinned: cfg.pinned, pinNote: cfg.pinNote, shared: cfg.shared,
@@ -70,11 +70,11 @@ async function route(env, a, p, method, body, url, getMeta) {
   }
   if (method !== 'POST') return bad('Not found.', 404);
 
-  if (p === '/panel/settings') { // { lock?, dm?, pingAll?, staffRole?, channel?, allEmoji?, dmEmoji? }
+  if (p === '/panel/settings') { // { lock?, button?, dm?, pingAll?, staffRole?, channel?, allEmoji?, dmEmoji? }
     const m = await getMeta(false);
     if (m.error) return bad("Discord couldn't be reached. Try again.", 502);
     const patch = {};
-    for (const [k, col] of [['lock', 'lock'], ['dm', 'dm'], ['pingAll', 'ping_all']]) if (k in body) patch[col] = !!body[k];
+    for (const [k, col] of [['lock', 'lock'], ['button', 'button'], ['dm', 'dm'], ['pingAll', 'ping_all']]) if (k in body) patch[col] = !!body[k];
     if ('staffRole' in body) { if (body.staffRole !== null && !m.roles.some((r) => r.id === body.staffRole)) return bad('Pick a role of this server.'); patch.staff_role_id = body.staffRole; }
     const cfg = await panelConfig(env, gid);
     const taken = new Set(cfg.games.concat(cfg.noRole).map((x) => keyOf(x.emoji)));

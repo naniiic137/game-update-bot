@@ -325,7 +325,7 @@ function channelSec() {
 // ---- Game picker (public/js/picker.js), with the permission it needs
 function pickerSec() {
   const miss = missing('picker');
-  return [secHead('Game picker', 'A message where members react (or press Pick my games) to get a game\'s role. Members can also use /mysettings. Picking every game = All games, one role for everything.'),
+  return [secHead('Game picker', 'A message where members react to get a game\'s role. Members can also use /mysettings. Picking every game = All games, one role for everything.'),
     miss.length ? h('div.notice.warn', {}, `The game picker needs ${miss.join(', ')}. Switch ${miss.length === 1 ? 'it' : 'them'} on for PatchPing, or re-invite it.`) : null,
     pickerSection({ data, call, chName, roleName, changed: () => changed() })];
 }

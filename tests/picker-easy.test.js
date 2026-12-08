@@ -38,9 +38,23 @@ async function react(w, user, name) {
 const pickerChannels = (w) => w.discord.guilds[G].channels.filter((c) => c.name === PICKER_CHANNEL);
 
 describe('"Pick my games": a button on the picker that opens the private /games menu, for anyone', () => {
-  test('the picker carries the button; a member without any permission gets the same private menu as /games, their picks pre-selected', async () => {
+  test('08/12: the button is hidden by default (members just react); button:on shows it, button:off removes it again', async () => {
     const w = await world();
     await pickerServer(w);
+    const msg = msgOf(w, panel(w).message_id);
+    assert.deepEqual(msg.components || [], [], 'no button by default');
+    assert.doesNotMatch(msg.embeds[0].description, /Pick my games/);
+    assert.match(msg.embeds[0].description, /React to get pinged when a game you play gets an update\./);
+    await w.cmd('panel', [opt('button', 'on')]);
+    const on = msgOf(w, panel(w).message_id);
+    assert.equal(on.components[0].components[0].custom_id, 'm:open');
+    assert.match(on.embeds[0].description, /press \*\*Pick my games\*\* below/);
+    await w.cmd('panel', [opt('button', 'off')]);
+    assert.deepEqual(msgOf(w, panel(w).message_id).components, [], 'removed from the posted picker');
+  });
+  test('the picker carries the button (when on); a member without any permission gets the same private menu as /games, their picks pre-selected', async () => {
+    const w = await world();
+    await pickerServer(w, [opt('button', 'on')]);
     const msg = msgOf(w, panel(w).message_id);
     const btn = msg.components[0].components[0];
     assert.deepEqual([btn.type, btn.style, btn.custom_id, btn.label, btn.emoji.name], [2, 1, 'm:open', 'Pick my games', '🎮']);
@@ -115,7 +129,7 @@ describe('/updates panel create:True: the picker in its own read-only channel at
     const [ch] = pickerChannels(w);
     assert.ok(ch, 'made');
     assert.deepEqual([ch.type, ch.topic, ch.parent_id], [0, PICKER_TOPIC, CAT]);
-    assert.equal(PICKER_TOPIC, 'Pick the games you want updates for: react below, press Pick my games, or type /mysettings anywhere (your games, DMs on or off).');
+    assert.equal(PICKER_TOPIC, 'Pick the games you want updates for: react below, or type /mysettings anywhere (your games, DMs on or off).');
     assert.deepEqual(ch.permission_overwrites, [EVERYONE_OW, BOT_OW], 'members read, react and press; never type or make threads');
     assert.deepEqual(w.discord.positionCalls.at(-1), [{ id: ch.id, position: 0 }, { id: CH4, position: 1 }, { id: CH1, position: 2 }], 'first in the category, the others keep their order');
     const inCat = chans.filter((c) => c.parent_id === CAT).sort((a, b) => a.position - b.position).map((c) => c.id);
@@ -127,7 +141,7 @@ describe('/updates panel create:True: the picker in its own read-only channel at
     const msg = msgOf(w, p.message_id);
     assert.equal(msg.channel, ch.id);
     assert.equal(msg.pinned, true);
-    assert.equal(msg.components[0].components[0].custom_id, 'm:open');
+    assert.deepEqual(msg.components, [], 'no Pick my games button by default (08/12)');
     assert.ok(w.discord.reactionsOf(p.message_id).some((x) => x.emoji.name === '🦙' && x.users.includes(APP)), 'its reactions too');
     const text = content(w, r);
     assert.match(text, new RegExp(`🎮 Made <#${ch.id}> at the top of its category`));
@@ -352,7 +366,7 @@ describe('update posts teach /games', () => {
 test('/updates help mentions the button and create:True, and stays under Discord\'s 2000 characters', async () => {
   const w = await world();
   const r = await w.cmd('help', [], { guild: null });
-  assert.match(r.json.data.content, /Pick my games/);
+  assert.match(r.json.data.content, /react/);
   assert.match(r.json.data.content, /`create:True` gives it its own channel at the top/); // round 2: words from src/help.js
   assert.ok(r.json.data.content.length <= 2000);
 });
